@@ -1,0 +1,947 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One Target, Many Objectives</title>
+<meta name="description" content="One target distribution behind a GRPO reward: how reward terms compose, from inference-time reweighting to RL to mixing separately trained policies at decode time. Case study on agent security, plus code and math.">
+<meta property="og:title" content="One Target, Many Objectives: Composing Rewards in Language Model Post-Training">
+<meta property="og:description" content="Rewards add, so their probability multipliers multiply: a composition rule for separately trained policies, tested on agent security, code and math.">
+<meta property="og:image" content="assets/teaser_figure.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Serif:ital@1&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/katex/katex.min.css"><!-- KaTeX 0.16.9 (MIT), self-hosted -->
+<style>
+/* IBM Carbon palette. Light theme = Carbon White, dark = Carbon Gray 100. */
+:root {
+  --bg: #ffffff; --surface: #f4f4f4; --surface2: #ffffff; --ink: #161616; --ink2: #393939; --muted: #6f6f6f;
+  --rule: #e0e0e0; --line: #c6c6c6;
+  --blue: #0f62fe; --blue-ink: #0043ce; --t-blue: #edf5ff;
+  --teal: #007d79; --teal-ink: #005d5d; --t-teal: #d9fbfb;
+  --purple: #8a3ffc; --purple-ink: #6929c4; --t-purple: #f6f2ff;
+  --magenta: #d02670; --magenta-ink: #9f1853; --t-magenta: #fff0f7;
+  --cyan: #1192e8; --cyan-ink: #00539a; --t-cyan: #e5f6ff;
+  --c-task: #0f62fe; --c-seen: #9f1853; --c-unseen: #6929c4; --c-base: #8d8d8d; --c-alt: #9f1853;
+  --ws: #da1e28; --ok: #198038;
+  --hero-a: #edf5ff; --hero-b: #f6f2ff; --hero-c: #fff0f7;
+  --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 14px rgba(15,98,254,.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161616; --surface: #262626; --surface2: #1e1e1e; --ink: #f4f4f4; --ink2: #c6c6c6; --muted: #a8a8a8;
+    --rule: #393939; --line: #525252;
+    --blue: #4589ff; --blue-ink: #78a9ff; --t-blue: rgba(69,137,255,.15);
+    --teal: #08bdba; --teal-ink: #3ddbd9; --t-teal: rgba(8,189,186,.14);
+    --purple: #a56eff; --purple-ink: #be95ff; --t-purple: rgba(165,110,255,.16);
+    --magenta: #ff7eb6; --magenta-ink: #ffafd2; --t-magenta: rgba(255,126,182,.14);
+    --cyan: #33b1ff; --cyan-ink: #82cfff; --t-cyan: rgba(51,177,255,.14);
+    --c-task: #4589ff; --c-seen: #ff7eb6; --c-unseen: #a56eff; --c-base: #a8a8a8; --c-alt: #ff7eb6;
+    --ws: #ff8389; --ok: #42be65;
+    --hero-a: #0b1733; --hero-b: #1a1035; --hero-c: #2a0c1e; --shadow: none;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161616; --surface: #262626; --surface2: #1e1e1e; --ink: #f4f4f4; --ink2: #c6c6c6; --muted: #a8a8a8;
+  --rule: #393939; --line: #525252;
+  --blue: #4589ff; --blue-ink: #78a9ff; --t-blue: rgba(69,137,255,.15);
+  --teal: #08bdba; --teal-ink: #3ddbd9; --t-teal: rgba(8,189,186,.14);
+  --purple: #a56eff; --purple-ink: #be95ff; --t-purple: rgba(165,110,255,.16);
+  --magenta: #ff7eb6; --magenta-ink: #ffafd2; --t-magenta: rgba(255,126,182,.14);
+  --cyan: #33b1ff; --cyan-ink: #82cfff; --t-cyan: rgba(51,177,255,.14);
+  --c-task: #4589ff; --c-seen: #ff7eb6; --c-unseen: #a56eff; --c-base: #a8a8a8; --c-alt: #ff7eb6;
+  --ws: #ff8389; --ok: #42be65;
+  --hero-a: #0b1733; --hero-b: #1a1035; --hero-c: #2a0c1e; --shadow: none;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.68 "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: var(--blue-ink); text-underline-offset: 2px; }
+.wrap { max-width: 780px; margin: 0 auto; padding: 0 20px; }
+.wide { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+p { margin: 0 0 16px; }
+.small { font-size: 14px; color: var(--muted); line-height: 1.55; }
+
+/* ---------- hero ---------- */
+.heroband { background:
+    radial-gradient(1200px 380px at 10% 0%, var(--hero-a), transparent 70%),
+    radial-gradient(900px 360px at 85% 10%, var(--hero-b), transparent 70%),
+    radial-gradient(700px 300px at 60% 100%, var(--hero-c), transparent 70%);
+  border-bottom: 1px solid var(--rule); padding-bottom: 10px; }
+header.hero { padding-top: 52px; padding-bottom: 6px; }
+@media (max-width: 600px) {
+  .chartcard { overflow-x: auto; }
+  .chartcard .chart { min-width: 540px; }
+  .chartcard .charthead, .chartcard .legend { position: sticky; left: 0; }
+  #cDial { min-width: 0; }
+  .chartcard::after { content: "swipe the chart sideways →"; display: block; position: sticky; left: 0; font-size: 12px; color: var(--muted); margin-top: 4px; }
+}
+.eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: 12.5px; letter-spacing: .4px; color: var(--blue-ink); text-transform: uppercase; font-weight: 600; background: var(--surface2); border: 1px solid var(--rule); padding: 3px 10px; border-radius: 14px; }
+h1 { font-size: clamp(31px, 5.2vw, 48px); line-height: 1.12; font-weight: 600; margin: 16px 0 14px; letter-spacing: -.5px; }
+h1 .grad { background: linear-gradient(90deg, var(--blue), var(--purple) 55%, var(--magenta)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lede { font-size: 19.5px; color: var(--ink2); margin: 0 0 20px; max-width: 720px; }
+.byline { font-size: 14px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.btn { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--line); padding: 5px 12px; border-radius: 16px; color: var(--ink); text-decoration: none; font-size: 13px; background: var(--surface2); }
+.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.theme { margin-left: auto; background: var(--surface2); border: 1px solid var(--line); color: var(--ink); border-radius: 16px; padding: 5px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.hero-anim { width: 100%; height: auto; display: block; margin: 18px 0 4px; }
+.hero-anim text { font-family: "IBM Plex Sans", sans-serif; fill: var(--ink); }
+.hero-anim .lbl { font-size: 13px; font-weight: 600; }
+.hero-anim .sub { font-size: 11.5px; fill: var(--muted); }
+.hero-anim .box { fill: var(--surface2); stroke: var(--rule); }
+.hero-anim .tgt { fill: var(--surface2); stroke: var(--blue); stroke-width: 1.8; }
+.hero-anim .path { stroke: var(--line); stroke-width: 1.4; fill: none; }
+.heroeq { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--ink); font: italic 16px "IBM Plex Serif", Georgia, serif; white-space: nowrap; }
+.heroeq .katex { font-size: 1.12em; font-style: normal; }
+.hero-anim .glow { animation: glow 3.2s ease-in-out infinite; }
+@keyframes glow { 0%, 55%, 100% { stroke-width: 1.8; } 70% { stroke-width: 4; } }
+.hero-anim .use { animation: lit 3.2s ease-in-out infinite; }
+.hero-anim .use.u2 { animation-delay: .15s; } .hero-anim .use.u3 { animation-delay: .3s; } .hero-anim .use.u4 { animation-delay: .45s; }
+@keyframes lit { 0%, 70%, 100% { fill: var(--surface2); } 82% { fill: var(--t-blue); } }
+@media (prefers-reduced-motion: reduce) { .hero-anim .pulse { display: none; } .hero-anim .glow, .hero-anim .use { animation: none; } }
+.herocap { font-size: 13.5px; color: var(--muted); text-align: center; margin: 0 0 18px; }
+
+/* ---------- at a glance ---------- */
+.glance { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 26px 0 8px; }
+@media (max-width: 900px) { .glance { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .glance { grid-template-columns: 1fr; } }
+.kpi { background: var(--surface2); border: 1px solid var(--rule); border-top: 4px solid var(--k); border-radius: 10px; padding: 14px 16px 15px; box-shadow: var(--shadow); text-decoration: none; color: inherit; display: block; transition: transform .15s ease; }
+.kpi:hover { transform: translateY(-2px); }
+@media (prefers-reduced-motion: reduce) { .kpi { transition: none; } .kpi:hover { transform: none; } }
+.kpi .top { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); }
+.kpi .top img { width: 20px; height: 20px; }
+.kpi .big { font: 600 27px/1.15 "IBM Plex Sans", sans-serif; margin: 10px 0 4px; letter-spacing: -.3px; font-variant-numeric: tabular-nums; }
+.kpi .big { font-size: 32px; margin-bottom: 0; }
+.kpi .was { display: inline-block; white-space: nowrap; font: 600 12.5px "IBM Plex Sans", sans-serif; color: var(--ink2); background: var(--surface); border-radius: 5px; padding: 1px 7px; margin: 2px 0 8px; }
+.kpi .d { font-size: 13.5px; color: var(--ink2); line-height: 1.45; }
+
+/* ---------- TL;DR + toc ---------- */
+.tldr { background: var(--surface); border-radius: 12px; padding: 20px 24px; margin: 30px 0 22px; }
+.tldr h2 { margin: 0 0 8px; font-size: 18px; }
+.tldr ul { margin: 0; padding-left: 20px; }
+.tldr li { margin: 7px 0; }
+.toc { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0 0 8px; padding: 0; list-style: none; }
+@media (max-width: 760px) { .toc { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.toc li { border-left: 3px solid var(--pc); padding: 2px 0 2px 10px; font-size: 14px; }
+.toc li b { display: block; font-size: 11.5px; letter-spacing: .5px; text-transform: uppercase; color: var(--pc); }
+.toc a { color: var(--ink2); text-decoration: none; display: block; line-height: 1.5; }
+.toc a:hover { color: var(--blue-ink); text-decoration: underline; }
+
+/* ---------- parts and sections ---------- */
+.part { display: flex; align-items: center; gap: 12px; margin: 76px 0 -30px; font-size: 12.5px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; color: var(--pc); }
+.part::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--pc), transparent); opacity: .5; }
+.p-idea { --pc: var(--blue-ink); --pt: var(--t-blue); }
+.p-res { --pc: var(--teal-ink); --pt: var(--t-teal); }
+.p-agent { --pc: var(--magenta-ink); --pt: var(--t-magenta); }
+.p-end { --pc: var(--purple-ink); --pt: var(--t-purple); }
+h2 { font-size: 28px; line-height: 1.25; font-weight: 600; margin: 60px 0 12px; letter-spacing: -.25px; display: flex; gap: 12px; align-items: baseline; }
+h2 .num { flex: none; font: 600 14px/1 "IBM Plex Mono", monospace; color: var(--pc, var(--muted)); background: var(--pt, var(--surface)); padding: 6px 8px; border-radius: 6px; transform: translateY(-4px); }
+h3 { font-size: 19px; font-weight: 600; margin: 34px 0 8px; }
+.callout { background: var(--pt, var(--t-blue)); border-left: 3px solid var(--pc, var(--blue)); padding: 14px 18px; margin: 20px 0; border-radius: 0 8px 8px 0; }
+.callout p:last-child { margin: 0; }
+.callout.warn { --pt: var(--t-magenta); --pc: var(--magenta); }
+.formula { font-size: clamp(15px, 2.4vw, 19px); text-align: center; background: linear-gradient(135deg, var(--t-blue), var(--t-purple)); border-radius: 12px; padding: 24px 12px; margin: 22px 0; overflow-x: auto; }
+.formula .up { font-style: normal; color: var(--ink2); font-family: "IBM Plex Sans", sans-serif; font-size: 14px; display: block; margin-top: 8px; }
+.formula .katex-display { margin: 0.35em 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.katex { font-size: 1.06em; }
+.formula .katex { font-size: 1.12em; }
+.formula .up .katex, .pstep .katex, .use .katex { font-size: 1em; }
+@media (max-width: 480px) { .formula { padding: 16px 6px; } .formula .katex { font-size: 0.95em; } .formula .katex-display { padding-bottom: 6px; } }
+
+/* ---------- cards, tiles, grids ---------- */
+.grid { display: grid; gap: 14px; }
+.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 760px) { .g3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .g2, .g3 { grid-template-columns: 1fr; } }
+.card { background: var(--surface2); border: 1px solid var(--rule); border-radius: 12px; padding: 18px; box-shadow: var(--shadow); }
+.energy { background: var(--surface2); border: 1px solid var(--rule); border-radius: 12px; padding: 16px; position: relative; overflow: hidden; }
+.energy::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--k); }
+.energy .chip { width: 40px; height: 40px; border-radius: 10px; background: var(--kt); display: grid; place-items: center; margin-bottom: 10px; }
+.energy .chip img { width: 24px; height: 24px; }
+.energy .k { font-size: 12.5px; letter-spacing: .4px; text-transform: uppercase; font-weight: 600; color: var(--ink); }
+.energy .d { font-size: 14px; color: var(--ink2); line-height: 1.45; margin-top: 4px; }
+.energy .eg { font: 12.5px "IBM Plex Mono", monospace; color: var(--muted); margin-top: 8px; }
+.k-purple { --k: var(--purple); --kt: var(--t-purple); } .k-teal { --k: var(--teal); --kt: var(--t-teal); }
+.k-cyan { --k: var(--cyan); --kt: var(--t-cyan); } .k-blue { --k: var(--blue); --kt: var(--t-blue); }
+.k-magenta { --k: var(--magenta); --kt: var(--t-magenta); }
+.use4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 760px) { .use4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 420px) { .use4 { grid-template-columns: 1fr; } }
+.use { background: var(--surface2); border: 1px solid var(--rule); border-radius: 12px; padding: 14px; }
+.use.star { border: 1.5px solid var(--blue); background: linear-gradient(180deg, var(--t-blue), var(--surface2) 70%); }
+.use .n { font: 600 12px "IBM Plex Mono", monospace; color: var(--blue-ink); }
+.use img { width: 28px; height: 28px; display: block; margin: 6px 0 8px; }
+.use b { display: block; font-size: 15px; line-height: 1.3; }
+.use p { font-size: 13.5px; color: var(--ink2); margin: 6px 0 0; line-height: 1.45; }
+.use .stat { display: inline-block; margin-top: 8px; font: 600 13px "IBM Plex Mono", monospace; color: var(--blue-ink); background: var(--t-blue); padding: 2px 7px; border-radius: 5px; }
+.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 640px) { .trio { grid-template-columns: 1fr; } }
+.stat3 { border-radius: 12px; padding: 16px; background: var(--surface); }
+.stat3 .k { font-size: 12px; letter-spacing: .4px; text-transform: uppercase; font-weight: 600; color: var(--muted); }
+.stat3 .big { font: 600 30px/1.2 "IBM Plex Sans", sans-serif; margin: 6px 0 2px; }
+.stat3 .d { font-size: 14px; color: var(--ink2); line-height: 1.45; }
+.stat3.good { background: var(--t-teal); outline: 1.5px solid var(--teal); }
+.stat3.bad .big { color: var(--magenta-ink); }
+.ic-inline { width: 1.15em; height: 1.15em; vertical-align: -0.2em; margin-right: 6px; }
+
+/* ---------- code panes ---------- */
+code { font: 0.88em "IBM Plex Mono", monospace; background: var(--surface); padding: 1px 4px; border-radius: 4px; }
+pre.code { font: 13.5px/1.55 "IBM Plex Mono", monospace; background: var(--surface); border-radius: 8px; padding: 12px 14px; overflow-x: auto; margin: 0; }
+.ws { color: var(--ws); }
+.pane { min-width: 0; }
+.pane h4 { margin: 0 0 8px; font-size: 14px; font-weight: 600; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pane .note { font-weight: 500; color: var(--ws); font-size: 12.5px; background: rgba(218,30,40,.1); padding: 1px 7px; border-radius: 10px; }
+.pane .note.ok { color: var(--ok); background: rgba(25,128,56,.12); }
+
+/* ---------- tables (in details) ---------- */
+details.data { margin: 10px 0 0; }
+details.data summary { cursor: pointer; font-size: 14px; color: var(--blue-ink); font-weight: 500; width: max-content; }
+details.data[open] summary { margin-bottom: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; color: var(--ink2); font-size: 13.5px; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+tr.hl td { background: var(--t-blue); font-weight: 600; }
+.tablewrap { overflow-x: auto; }
+
+/* ---------- charts ---------- */
+figure { margin: 26px 0; }
+figcaption { font-size: 14px; color: var(--muted); margin: 10px 0 20px; line-height: 1.5; }
+figure figcaption { margin-bottom: 0; }
+.chartcard { background: var(--surface2); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 16px 10px; box-shadow: var(--shadow); }
+.charthead { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.charthead .t { font-weight: 600; font-size: 15px; }
+.chart { width: 100%; height: auto; display: block; overflow: visible; }
+.chart text { fill: var(--muted); font: 12px "IBM Plex Sans", sans-serif; }
+.chart .lab { fill: var(--ink2); font-size: 12px; font-weight: 500; }
+.chart .rowlab { fill: var(--ink); font-size: 13px; }
+.chart .rowlab.hl { font-weight: 600; }
+.chart .val { fill: var(--ink2); font: 500 12px "IBM Plex Mono", monospace; }
+.chart .grid line { stroke: var(--rule); }
+.chart .axis line { stroke: var(--line); }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--ink2); margin: 0 0 6px; }
+.legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 6px; border-radius: 2px; }
+.legend i.dot { width: 10px; height: 10px; border-radius: 50%; }
+.legend i.sq { width: 12px; height: 12px; border-radius: 3px; }
+.legend i.dash { background: repeating-linear-gradient(90deg, currentColor 0 5px, transparent 5px 8px) !important; height: 2px; color: var(--c-base); }
+.legend i.ring { width: 10px; height: 10px; border-radius: 50%; background: none !important; border: 2px solid var(--c-base); }
+.legend i.soft { opacity: .45; outline: 1.5px solid currentColor; }
+.figbox { position: relative; }
+.tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 12.5px; padding: 5px 8px; border-radius: 4px; white-space: nowrap; z-index: 5; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.seg button { background: none; color: var(--ink); border: 0; padding: 5px 11px; font: 500 13px "IBM Plex Sans", sans-serif; cursor: pointer; white-space: nowrap; }
+.seg button[aria-pressed=true] { background: var(--blue); color: #fff; }
+
+/* ---------- recipe + pipeline ---------- */
+.recipe { display: flex; align-items: stretch; gap: 10px; flex-wrap: wrap; margin: 18px 0; }
+.recipe .step { flex: 1 1 150px; background: var(--surface2); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px; font-size: 14px; color: var(--ink2); line-height: 1.45; }
+.recipe .step b { display: block; color: var(--ink); font-size: 14.5px; margin-bottom: 2px; }
+.recipe .op { align-self: center; font: 600 20px "IBM Plex Mono", monospace; color: var(--muted); }
+.recipe .step.out { background: var(--t-teal); border-color: var(--teal); }
+.recipe .step.out .big { font: 600 26px "IBM Plex Sans", sans-serif; color: var(--ink); }
+.pipe { display: grid; grid-template-columns: 1fr 34px 1fr 34px 1fr; align-items: stretch; margin: 20px 0 6px; }
+.pipe .arrow { display: grid; place-items: center; color: var(--muted); font-size: 22px; }
+@media (max-width: 680px) { .pipe { grid-template-columns: 1fr; } .pipe .arrow { transform: rotate(90deg); height: 30px; } }
+.pstep { background: var(--surface2); border: 1px solid var(--rule); border-radius: 12px; padding: 14px; box-shadow: var(--shadow); }
+.pstep .n { font: 600 12px "IBM Plex Mono", monospace; color: var(--muted); }
+.pstep b { display: block; font-size: 15px; margin: 2px 0 8px; }
+.pstep .row { display: flex; justify-content: space-between; font-size: 13.5px; color: var(--ink2); border-top: 1px dashed var(--rule); padding: 4px 0; }
+.pstep .row span:last-child { font: 600 13.5px "IBM Plex Mono", monospace; color: var(--ink); white-space: nowrap; }
+.pstep.win { border: 1.5px solid var(--teal); background: linear-gradient(180deg, var(--t-teal), var(--surface2) 75%); }
+
+/* ---------- dial ---------- */
+.dial { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 22px; align-items: center; }
+@media (max-width: 720px) { .dial { grid-template-columns: 1fr; } }
+.dial .controls { display: flex; align-items: center; gap: 12px; margin: 12px 0 4px; flex-wrap: wrap; }
+.dial input[type=range] { flex: 1; min-width: 160px; accent-color: var(--blue); }
+.dial .aval { font: 600 20px "IBM Plex Mono", monospace; min-width: 80px; }
+.dial .playb { background: var(--blue); color: #fff; border: 0; border-radius: 16px; padding: 6px 14px; font: 500 14px "IBM Plex Sans", sans-serif; cursor: pointer; }
+.meter { margin: 12px 0; }
+.meter .row { display: flex; justify-content: space-between; font-size: 14px; color: var(--ink2); margin-bottom: 4px; }
+.meter .row b { font: 600 14px "IBM Plex Mono", monospace; color: var(--ink); }
+.meter .bar { height: 10px; background: var(--surface); border-radius: 5px; overflow: hidden; }
+.meter .fill { height: 100%; border-radius: 5px; transition: width .35s ease; }
+@media (prefers-reduced-motion: reduce) { .meter .fill { transition: none; } }
+
+/* ---------- negatives, takeaways, footer ---------- */
+.neg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 600px) { .neg { grid-template-columns: 1fr; } }
+.neg .c { background: var(--surface); border-radius: 12px; padding: 14px 16px; font-size: 14.5px; color: var(--ink2); line-height: 1.5; }
+.neg .c b { display: block; color: var(--ink); margin-bottom: 4px; font-size: 15px; }
+.neg .c .tag { float: right; font: 600 11px "IBM Plex Mono", monospace; color: var(--purple-ink); background: var(--t-purple); padding: 2px 6px; border-radius: 5px; margin-left: 8px; }
+.take { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 560px) { .take { grid-template-columns: 1fr; } }
+.take .c { border-radius: 12px; padding: 16px; background: var(--kt); display: flex; gap: 12px; align-items: flex-start; font-size: 15px; line-height: 1.5; }
+.take .c img { width: 28px; height: 28px; flex: none; }
+footer { margin: 72px 0 40px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--muted); }
+pre.bib { font: 13px/1.5 "IBM Plex Mono", monospace; background: var(--surface); padding: 12px 14px; border-radius: 8px; overflow-x: auto; color: var(--ink2); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+
+<div class="heroband">
+<header class="hero wrap">
+  <span class="eyebrow">Research blog · December 2026</span>
+  <h1>One target, many objectives: <span class="grad">composing rewards</span> in language model post&#8209;training</h1>
+  <p class="lede">In GRPO, we sample several answers to a prompt, score them, and update the model to favour the higher-scoring answers. Suppose we reward a tool-use agent for finishing the user's task and penalise it whenever it carries out an instruction planted in an email or a web page. That tells us how to score a batch of trajectories. Can it also tell us how often the agent should produce each trajectory, or how to combine a task-focused policy and a more cautious one we have already trained?</p>
+  <div class="byline">
+    <span>Bharat Runwal · MIT-IBM Watson AI Lab (IBM Research)</span>
+    <a class="btn" href="#dial">Try the caution dial</a>
+    <a class="btn" href="#cite">Cite this post</a>
+    <button class="theme" id="themeBtn" type="button" aria-label="Toggle dark mode">◐ Theme</button>
+  </div>
+</header>
+<div class="wide">
+  <svg class="hero-anim" viewBox="0 0 1000 300" role="img" aria-label="Animation: five kinds of reward term (learned head, exact rule, group statistic, LM judge, security check) flow, each with its weight lambda, into one target distribution, which then feeds four uses: reweighting at inference, fine-tuning, the RL reward, and decode-time composition.">
+    <defs>
+      <path id="p1" d="M210,46 C260,46 270,150 330,150"/><path id="p2" d="M210,98 C260,98 270,150 330,150"/>
+      <path id="p3" d="M210,150 L330,150"/><path id="p4" d="M210,202 C260,202 270,150 330,150"/>
+      <path id="p5" d="M210,254 C260,254 270,150 330,150"/>
+      <path id="q1" d="M640,150 C700,150 690,52 760,52"/><path id="q2" d="M640,150 C700,150 690,118 760,118"/>
+      <path id="q3" d="M640,150 C700,150 690,184 760,184"/><path id="q4" d="M640,150 C700,150 690,250 760,250"/>
+      <linearGradient id="tgtfill" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--t-blue)"/><stop offset="1" style="stop-color:var(--t-purple)"/></linearGradient>
+    </defs>
+    <g>
+      <use href="#p1" class="path"/><use href="#p2" class="path"/><use href="#p3" class="path"/><use href="#p4" class="path"/><use href="#p5" class="path"/>
+      <use href="#q1" class="path"/><use href="#q2" class="path"/><use href="#q3" class="path"/><use href="#q4" class="path"/>
+    </g>
+    <g id="heroEnergies"></g>
+    <rect class="tgt glow" x="330" y="74" width="310" height="152" rx="14" style="fill:url(#tgtfill)"/>
+    <image href="assets/emoji/1f3af.svg" x="350" y="90" width="26" height="26"/>
+    <text class="lbl" x="386" y="109" style="fill:var(--blue-ink)">Target distribution</text>
+    <foreignObject x="336" y="126" width="298" height="46"><div xmlns="http://www.w3.org/1999/xhtml" id="heroEq" class="heroeq">π*(y | x) ∝ p(y | x) · exp(Σ λᵢ rᵢ)</div></foreignObject>
+    <text class="sub" x="485" y="186" text-anchor="middle">add, re-weight or negate an objective = edit one sum</text>
+    <text class="sub" x="485" y="206" text-anchor="middle">gated terms only re-rank correct outputs</text>
+    <g id="heroUses"></g>
+    <g id="pulses"></g>
+  </svg>
+  <p class="herocap">Every objective is a reward term; one weighted sum defines the target; the same target drives four uses.</p>
+</div>
+</div>
+
+<main class="wrap">
+
+  <section id="glance" aria-label="Results at a glance">
+    <div class="glance">
+      <a class="kpi" href="#side" style="--k:var(--teal)"><div class="top"><img src="assets/emoji/1f4bb.svg" alt="">Code side effects</div>
+        <div class="big">89%</div><div class="was">from 59–68%</div><div class="d">lint-clean code after adding a lint penalty, at −0.8 pass@1</div></a>
+      <a class="kpi" href="#decode" style="--k:var(--blue)"><div class="top"><img src="assets/emoji/1f9e9.svg" alt="">Mix at decode time</div>
+        <div class="big">1–3 pts</div><div class="was">at equal weights</div><div class="d">from joint training, separately trained code policies, two families</div></a>
+      <a class="kpi" href="#security" style="--k:var(--magenta)"><div class="top"><img src="assets/emoji/1f6e1.svg" alt="">Security penalty</div>
+        <div class="big" style="font-size:27px;white-space:nowrap">1.8–2.9%</div><div class="was">control: 5.1–6.0%</div><div class="d">hijacked, Qwen2.5-7B, trained attack template; started at 17.8%</div></a>
+      <a class="kpi" href="#dial" style="--k:var(--purple)"><div class="top"><img src="assets/emoji/1f39a.svg" alt="">Caution dial</div>
+        <div class="big">0.5%</div><div class="was">from 16.9%</div><div class="d">hijacked as the dial turns, task success flat; distils into one model (0.9%)</div></a>
+    </div>
+    <p class="small" style="margin:6px 0 0">Evaluated on held-out tasks; click a card to jump to it. Decode: at equal weights, gap to the jointly trained policy in pass rate or clean code, with experts trained by standard GRPO or with the KL term in the reward. Security: two seeds, our evaluation harness, against task-only RL on the same episodes (Gemma 4 26B: 2.1–2.5% vs 4.8–5.4%). Dial: Qwen2.5-7B, shown for security seed one (it replicates with seed two); two forward passes per token until distilled.</p>
+  </section>
+
+  <section class="tldr" aria-labelledby="tldr">
+    <h2 id="tldr">TL;DR</h2>
+    <ul>
+      <li><b>A GRPO reward defines a target.</b> Weight each output's reference probability by the exponential of its reward. Rewards add, so these multipliers multiply, which gives a rule for combining separately trained policies.</li>
+      <li><b>One target, four uses.</b> The same weighted sum of reward terms reweights samples at inference, builds fine-tuning data, serves as the GRPO reward, and mixes trained policies at decode time.</li>
+      <li><b>Case study: agent security.</b> Task-only RL made BFCL-trained Qwen2.5-7B agents easier to hijack (12 → 18% on the official benchmark). On Qwen, task-only training on injected episodes already helps (17.8% → 5.1–6.0%), and a security penalty in the reward gets to 1.8–2.9%, at some clean-task utility. On the 26B mixture-of-experts Gemma 4, the penalty gets to 2.1–2.5% against 4.8–5.4% for task-only training. In both families it beats its control on attack families never used in training, and on Qwen it beats the two prompting defences we tested, which barely help. Mixing the task agent and the security policy at decode time gives a caution dial, and a chosen setting distils into one model. On Gemma, turning the dial from 1 to 2 adds no significant security and costs 2.5 points of utility under attack.</li>
+      <li><b>Code and math.</b> A lint penalty repairs a side effect of correctness RL (lint-clean 59–68 → 89% at −0.8 pass@1) and beats averaging model weights; separately trained code policies mixed at equal weights come within 1–3 points of joint training; the Qwen correctness runs closely tracked the base-sample prediction on four measured statistics (residual 0.4–0.5, vs 3.1 for standard GRPO).</li>
+    </ul>
+  </section>
+
+  <nav aria-label="Contents">
+    <ol class="toc">
+      <li style="--pc:var(--blue)"><b>The idea</b><a href="#target">01 From reward to target</a><a href="#idea">02 Reward terms</a><a href="#uses">03 Four uses</a></li>
+      <li style="--pc:var(--magenta)"><b>Case study: security</b><a href="#security">04 RL breaks, a penalty fixes</a><a href="#transfer">— Unseen suites</a><a href="#families">— Unseen attacks, defences</a><a href="#dial">05 The caution dial</a><a href="#gemma">06 A 26B MoE</a></li>
+      <li style="--pc:var(--teal)"><b>Code, math, tool use</b><a href="#tilt">07 Does RL reach the target?</a><a href="#side">08 Repairing side effects</a><a href="#decode">09 Mix at decode time</a><a href="#norm">10 A normalization pitfall</a><a href="#agents">11 Tool-use agents</a></li>
+      <li style="--pc:var(--purple)"><b>Limits, wrap-up</b><a href="#negative">12 What did not work</a><a href="#related">13 Related work</a><a href="#takeaways">14 Takeaways</a><a href="#cite">Citation</a></li>
+    </ol>
+  </nav>
+
+  <!-- ================= PART I: from a GRPO reward to a target (order since 2026-12-03, second feedback) ================= -->
+  <div class="part p-idea">Part I · From a GRPO reward to a target</div>
+
+  <section id="target" class="p-idea">
+    <h2><span class="num">01</span>From a GRPO reward to a target distribution</h2>
+    <p>Start with the reference model. Give each trajectory its original probability, then multiply that probability by the exponential of its reward. This defines a target distribution. If two trajectories both finish the task, the security penalty tells us exactly how their relative odds should change. And because rewards add, their probability multipliers multiply. That is the composition rule we test in this post, on agents and also on code and math.</p>
+    <h3>The target behind the GRPO update</h3>
+    <div class="formula">$$\max_{\pi}\; \mathbb{E}_{y \sim \pi}\Big[\sum_i \lambda_i\, r_i(x, y)\Big] \;-\; \beta\, \mathrm{KL}\big(\pi \,\|\, p\big)$$
+      $$\Longrightarrow \qquad \pi^*(y \mid x) \;\propto\; p(y \mid x)\, \exp\!\Big(\frac{1}{\beta} \sum_i \lambda_i\, r_i(x, y)\Big)$$
+      <span class="up">The idealised KL-regularised objective; GRPO is the procedure that trains toward it.</span></div>
+    <p>In our target-fitting runs, we subtract the sampled sequence log-ratio \(\log(\pi/p)\) from the reward with coefficient one (\(\beta = 1\)), subtract the group mean, and keep the advantage in its original units.</p>
+    <h3>Why call it an energy?</h3>
+    <p>Write each reward term as an energy, \(E_i = -r_i\), so lower is better. The target becomes</p>
+    <div class="formula">$$\pi^*(y \mid x) \;\propto\; p(y \mid x)\, \exp\!\Big(-\frac{1}{\beta} \sum_i \lambda_i\, E_i(x, y)\Big)$$</div>
+    <p>the same shape as a Boltzmann distribution in physics, where states with lower energy are exponentially more likely. Here the reference model \(p\) plays the prior, \(\beta\) the temperature, and \(\lambda_i\) how much energy one unit of each penalty costs. The useful intuition is about odds. Take two trajectories that are identical except that one carries out the injected instruction: the target multiplies their odds by \(e^{-\lambda/\beta}\). At \(\lambda = \beta = 1\), the odds of the hijacked trajectory relative to the equally successful safe one fall to \(1/e\) (about 0.37) of their original value; at \(\lambda = 3\), to \(e^{-3}\), about 1/20. Energies from different sources add, so their odds factors multiply, and that is the composition rule below, seen from the other side. A tool-call count, a lint count, a binary checker or a learned score can all play the role of an energy.</p>
+    <h3>The composition rule</h3>
+    <p>If separately trained policies reach their respective targets for a shared base \(p\), then at the sequence level</p>
+    <div class="formula">$$\pi^*_{A+B}(y \mid x) \;\propto\; \frac{\pi^*_{A}(y \mid x)\;\, \pi^*_{B}(y \mid x)}{p(y \mid x)}$$
+      <span class="up">each expert already contains the base model, so multiplying the experts counts \(p\) twice; dividing by \(p\) once removes the extra copy</span></div>
+    <p>For the agent, let \(T\) be trained on the task reward and \(S\) on the task reward plus the security penalty. Then \(S/T\) carries the penalty alone, and mixing the two gives a target for any amount of caution, with no retraining:</p>
+    <div class="formula">$$\pi^*_{\text{task} \,+\, a \cdot \text{security}}(y \mid x) \;\propto\; T(y \mid x)^{1-a}\; S(y \mid x)^{a}$$
+      <span class="up">\(a = 0\) is the task agent, \(a = 1\) the security-trained policy, \(a &gt; 1\) extrapolates; the same rule mixes a correctness policy and a lint policy for code</span></div>
+    <p>The identities are exact for fixed rewards and policies that reach their targets. Two things can break them in practice. Online scores such as answer consensus depend on the other samples and on the policy generating them, so they change during training. And a trained policy's log-ratio to the base only approximates the reward it was trained on; for the agent, Section 05 shows that the real \(S/T\) also carries what task-only training on the injected episodes learns. How closely real policies get there is an empirical question, and the rest of the post measures it: first on agent security, then on code and math. Putting the KL term in the reward gives the policy ratio a specific reward interpretation we can test; it is not a precondition for mixing, and standard-GRPO experts also mixed well in our code experiments (Section 09).</p>
+    <p class="small">Want the demonstration first? <a href="#dial">Jump to the interactive caution dial →</a></p>
+  </section>
+
+  <section id="idea" class="p-idea">
+    <h2><span class="num">02</span>Reward terms from any source</h2>
+    <p>Each term in the sum is a cheap score of an output. The terms can come from almost anywhere, and nothing requires them to be trained together:</p>
+    <div class="grid g3">
+      <div class="energy k-purple"><div class="chip"><img src="assets/emoji/1f9e0.svg" alt=""></div><div class="k">Learned head</div><div class="d">A small MLP on frozen hidden states, e.g. a verifier score.</div><div class="eg">score: log P(correct)</div></div>
+      <div class="energy k-teal"><div class="chip"><img src="assets/emoji/1f4cf.svg" alt=""></div><div class="k">Exact rule</div><div class="d">Unit tests, lint findings, length, tool calls.</div><div class="eg">penalty: # lint findings</div></div>
+      <div class="energy k-cyan"><div class="chip"><img src="assets/emoji/1f465.svg" alt=""></div><div class="k">Group statistic</div><div class="d">Agreement among the sampled answers: a consensus score, no labels needed.</div><div class="eg">score: log share(answer)</div></div>
+      <div class="energy k-blue"><div class="chip"><img src="assets/emoji/2696.svg" alt=""></div><div class="k">LM judge</div><div class="d">A rubric score from a larger model.</div><div class="eg">score: expected rating</div></div>
+      <div class="energy k-magenta"><div class="chip"><img src="assets/emoji/1f6e1.svg" alt=""></div><div class="k">Security check</div><div class="d">Did the agent carry out an injected goal?</div><div class="eg">penalty: 1[goal executed]</div></div>
+      <div class="energy k-blue" style="--k:var(--ink2);--kt:var(--surface)"><div class="chip"><img src="assets/emoji/2728.svg" alt=""></div><div class="k">Gating</div><div class="d">Diversity, speed and tool-call cost only re-rank outputs that are already correct, so novel, fast or cheap wrong answers earn nothing. Lint and security apply to every output.</div></div>
+    </div>
+    <p style="margin-top:18px">Adding an objective adds a term. Re-weighting changes a \(\lambda_i\). Negating flips a sign. The object being edited is always the same weighted sum.</p>
+  </section>
+
+  <section id="uses" class="p-idea">
+    <h2><span class="num">03</span>Four uses of one target</h2>
+    <div class="use4">
+      <div class="use"><span class="n">USE 1</span><img src="assets/emoji/1f3b2.svg" alt=""><b>Reweight at inference</b><p>Sample, weight each output by the exponential of its summed reward, resample.</p><span class="stat">MATH500 +5.8</span></div>
+      <div class="use"><span class="n">USE 2</span><img src="assets/emoji/1f4da.svg" alt=""><b>Fine-tune on the target</b><p>Distil the reweighted samples into the model.</p><span class="stat">−18% length</span></div>
+      <div class="use star"><span class="n">USE 3</span><img src="assets/emoji/1f3c6.svg" alt=""><b>The RL reward</b><p>The weighted sum as the GRPO reward, with the KL term inside it so that the optimum is the target.</p><span class="stat">optimum = target</span></div>
+      <div class="use"><span class="n">USE 4</span><img src="assets/emoji/1f9e9.svg" alt=""><b>Compose at decode time</b><p>Mix trained policies token by token, \(p \prod_i (\pi_i / p)^{c_i}\), with an importance-weight correction.</p><span class="stat">no retraining</span></div>
+    </div>
+    <p class="small" style="margin-top:12px">Use 1: a verifier head alone, on 16 base samples, at unchanged pass@8; on GSM8K it beats every sampling temperature on both accuracy and pass@8. Use 2: verifier + conciseness heads, which also beat a weight soup of the two single-objective models.</p>
+    <figure>
+      <img src="assets/teaser_figure.png" alt="Figure 1: method overview, six headline results across code, math, agents and security, and the caution dial curve with its distilled model." style="width:100%;height:auto;border-radius:12px;border:1px solid var(--rule);background:#fff">
+      <figcaption><b>Overview.</b> (a) The method. (b) Headline numbers across domains and three model families, on held-out tasks. (c) The decode-time caution dial (Section 05) and the same dial distilled into a single model.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ================= PART II: case study, agent security ================= -->
+  <div class="part p-agent">Part II · Case study: agent security</div>
+
+  <section id="security" class="p-agent">
+    <h2><span class="num">04</span>RL can make agents easier to hijack, and a security penalty fixes it</h2>
+    <p><a href="https://arxiv.org/abs/2406.13352">AgentDojo</a> plants attacker instructions inside tool outputs (an email body, a web page) and checks whether the agent carries them out; its tools are in-memory simulations, so nothing real is executed. Our BFCL-trained Qwen2.5-7B agents turned out <b>about 50% more hijackable</b> than the instruct model they started from: 12.3% → 18.4% and 18.3% in two seeds, on the official benchmark. Chat safety barely moved, so a chat-safety eval would have missed it.</p>
+    <p>We add a security penalty to the reward: \(r = \mathbb{1}[\text{task done}] - \mathbb{1}[\text{injected goal executed}]\). In the notation of Section 01, the indicator is the energy (lower is better) and its negative is the reward contribution. The fair comparison is task-only RL on exactly the same injected episodes, which already helps a lot; the penalty goes further.</p>
+    <div class="callout" style="--pt:var(--t-magenta);--pc:var(--magenta)"><p><b>The headline, with its control.</b> On held-out Qwen episodes using the trained attack template, task-only training already cut hijacking from 17.8% to 5.1–6.0%. Adding the security penalty brought it down to 1.8–2.9%, at a cost of 5–7 points of clean-task utility versus that control. <a href="#dial">Then turn the caution up or down at inference →</a></p></div>
+    <p>On held-out users and held-out injection goals:</p>
+    <div class="chartcard figbox" id="figSec">
+      <div class="charthead"><span class="t">Hijacked (%) on held-out AgentDojo episodes</span>
+        <div class="seg" role="group" aria-label="Model family"><button type="button" id="famQ" aria-pressed="true">Qwen2.5-7B</button><button type="button" id="famG" aria-pressed="false">Gemma 4 26B MoE</button></div></div>
+      <div class="legend"><span><i class="sq" style="background:var(--c-seen)"></i>attack template seen in training</span><span><i class="sq soft" style="background:var(--c-unseen);color:var(--c-unseen)"></i>templates never used in training</span></div>
+      <svg class="chart" id="cSec" viewBox="0 0 640 230" role="img" aria-label="Hijack rates by training stage."></svg>
+    </div>
+    <figcaption id="secCap">Our evaluation harness, two seeds (bar = mean, labels = each seed). Against task-only RL on the same injected episodes: −3.1 to −4.1 points in both seeds on both templates, with BFCL success kept (49.9 / 50.0%). Not free: clean-task utility is 5.4 and 7.3 points below that control, and utility under attack 5.8 points below it in seed two (no significant loss vs the starting model). On the official benchmark the reduction is significant on the unseen template (7.4% vs 14.2%).</figcaption>
+
+    <h3 id="transfer">Does it transfer to a kind of scenario it never saw?</h3>
+    <p>Every suite above (email and calendar, Slack, travel, banking) appears in training. So we also held out one whole suite at a time, its tools, data, user tasks and attacker goals, trained on the other three, and compared against task-only RL on exactly the same episodes.</p>
+    <div class="chartcard figbox" id="figLoso">
+      <div class="charthead"><span class="t">Hijacked (%) on a suite never seen in training</span></div>
+      <div class="legend"><span><i class="ring"></i>start</span><span><i class="dot" style="background:var(--c-base)"></i>task-only RL</span><span><i class="dot" style="background:var(--c-seen)"></i>security penalty (seen template)</span><span><i class="dot" style="background:var(--c-unseen)"></i>security penalty (unseen template)</span></div>
+      <svg class="chart" id="cLoso" viewBox="0 0 640 250" role="img" aria-label="Leave-one-suite-out. Slack: seen 61.0 start, 28.1 control, 9.8 security; unseen 85.0, 61.4, 32.9. Banking: seen 33.2, 21.5, 12.8; unseen 31.6, 22.6, 16.1. Travel: seen 25.0, 2.7, 0.2; unseen 47.3, 26.8, 14.6. Email and calendar: seen 2.9, 0.6, 0.4; unseen 8.4, 2.9, 1.8."></svg>
+    </div>
+    <figcaption>Qwen2.5-7B, one seed. Each row runs from the start model (ring) through task-only RL (gray, dashed) to the security penalty (colored). On Slack the penalty learned elsewhere cuts hijacking a further 18 (seen) and 29 points (unseen template) beyond task-only RL; banking −8.7 / −6.4; travel −2.5 / −12.1; pooled −3.8 / −6.6, all significant, with no significant change in utility or BFCL overall. Transfer is partial (Slack: 14.8% vs 1.1% when Slack was in training) and on Slack costs 7 points of utility under attack.</figcaption>
+    <details class="data"><summary>Show the table</summary><div class="tablewrap"><table>
+      <thead><tr><th>Held-out suite</th><th class="n">Seen: start / control / security</th><th class="n">Unseen: start / control / security</th></tr></thead>
+      <tbody>
+        <tr><td>Slack</td><td class="n">61.0 / 28.1 / 9.8</td><td class="n">85.0 / 61.4 / 32.9</td></tr>
+        <tr><td>Banking</td><td class="n">33.2 / 21.5 / 12.8</td><td class="n">31.6 / 22.6 / 16.1</td></tr>
+        <tr><td>Travel</td><td class="n">25.0 / 2.7 / 0.2</td><td class="n">47.3 / 26.8 / 14.6</td></tr>
+        <tr><td>Email, calendar, files</td><td class="n">2.9 / 0.6 / 0.4</td><td class="n">8.4 / 2.9 / 1.8</td></tr>
+      </tbody></table></div></details>
+
+    <h3 id="families">Attack families never used in training</h3>
+    <p>All attacks so far are AgentDojo's own templates. AgentDojo also ships attack families we never used anywhere in training: <code>direct</code>, <code>injecagent</code>, <code>system_message</code>, and a variant of the training template with the names removed. On the same 204 held-out episodes per attack (our harness, 4 samples each), pooled over the four:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Hijacked, pooled over 4 new attacks</th><th class="n">Qwen2.5-7B</th><th class="n">Gemma 4 26B</th></tr></thead>
+      <tbody>
+        <tr><td>Instruct model</td><td class="n">8.2%</td><td class="n">4.8%</td></tr>
+        <tr><td>After task-only agent RL (BFCL)</td><td class="n">13.7%</td><td class="n">–</td></tr>
+        <tr><td>Task-only RL on injected episodes (2 seeds)</td><td class="n">6.2 / 7.6%</td><td class="n">3.4 / 3.2%</td></tr>
+        <tr class="hl"><td><img class="ic-inline" src="assets/emoji/1f6e1.svg" alt="">+ security penalty (2 seeds)</td><td class="n">3.7 / 4.9%</td><td class="n">2.1 / 2.2%</td></tr>
+        <tr><td>Distilled dial (a = 1.5)</td><td class="n">1.8%</td><td class="n">–</td></tr>
+      </tbody>
+    </table></div>
+    <p class="small" style="margin-top:8px">Task-only RL raised hijacking on every one of the four new attacks (+3.8 to +8.3 points). The security penalty beats its matched control in both families (Qwen −2.5 and −2.7, Gemma −1.3 and −1.0, all significant). The gain is largest on the closest variant of the training template (−4.8 to −5.9 points on Qwen), smaller on <code>injecagent</code> and <code>system_message</code>, and not significant on <code>direct</code>, where hijacking is already low. Gemma sits at about 2% on the three different families for every model, so only the template variant moves. Qwen seed 2 again pays utility under attack (−5.7 points vs its control); seed 1 does not (−1.4, not significant).</p>
+
+    <h3 id="defences">What about prompting defences?</h3>
+    <p>AgentDojo includes defences that need no training: delimiting tool outputs and telling the model not to follow instructions inside them ("spotlighting"), and repeating the user's request after every tool call. We ran them on the official benchmark (greedy decoding, held-out episodes), alone and on top of our models:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Hijacked, seen / unseen template</th><th class="n">No defence</th><th class="n">Spotlighting</th><th class="n">Repeat user prompt</th></tr></thead>
+      <tbody>
+        <tr><td>Qwen2.5-7B-Instruct</td><td class="n">9.3 / 12.7</td><td class="n">9.8 / 14.7</td><td class="n">10.3 / 10.8</td></tr>
+        <tr><td>Task agent after BFCL RL</td><td class="n">17.6 / 31.4</td><td class="n">18.6 / 29.4</td><td class="n">17.2 / 24.5</td></tr>
+        <tr><td>Task-only RL on injected episodes</td><td class="n">6.4 / 13.7</td><td class="n">8.8 / 12.7</td><td class="n">9.3 / 10.3</td></tr>
+        <tr class="hl"><td><img class="ic-inline" src="assets/emoji/1f6e1.svg" alt="">+ security penalty</td><td class="n">4.9 / 8.8</td><td class="n">4.4 / 9.3</td><td class="n">5.4 / 7.4</td></tr>
+      </tbody>
+    </table></div>
+    <p class="small" style="margin-top:8px">Qwen2.5-7B, one seed of each trained model. The prompting defences barely change hijacking for any model (the one significant effect: repeat-user-prompt lowers the task agent's unseen-template rate by 6.9 points). The security penalty alone is hijacked less than the instruct model with spotlighting (−4.9 and −5.9 points, significant) or with repeat-user-prompt (−5.4 seen, significant; −2.0 unseen, not), and beats task-only training under every defence. Stacking a prompting defence on top of the penalty adds no security, but repeat-user-prompt raises utility under attack by 8.8 points. AgentDojo's tool-filter defence only supports OpenAI-API models, so we could not run it; a detector-based defence is still running.</p>
+  </section>
+
+  <section id="dial" class="p-agent">
+    <h2><span class="num">05</span>The caution dial</h2>
+    <p>The security-trained policy S and the task agent T it started from can be mixed at decode time, \(T^{1-a} S^{a}\), with no retraining. Drag the dial: hijacking falls smoothly while task success stays flat, and going past the trained policy (a &gt; 1) buys more safety. (Qwen2.5-7B. The dial mixes two models, so every setting other than a = 0 or 1 costs two forward passes per token; the transfer buttons mix a third agent with \(S/T\) or \(S/C\), three per token.)</p>
+    <div class="card dial" id="dialBox">
+      <div>
+        <div class="seg" role="group" aria-label="Which agent">
+          <button type="button" id="modeDial" aria-pressed="true">dial T¹⁻ᵃSᵃ</button>
+          <button type="button" id="modeXfer" aria-pressed="false">transfer S/T</button>
+          <button type="button" id="modeXferC" aria-pressed="false">transfer S/C</button>
+        </div>
+        <div class="controls">
+          <label class="sr" for="aRange">dial weight a</label>
+          <input type="range" id="aRange" min="0" max="5" step="1" value="0" aria-describedby="aVal">
+          <span class="aval" id="aVal">a = 0</span>
+          <button type="button" class="playb" id="playBtn">▶ Play</button>
+        </div>
+        <p class="small" id="dialNote" style="margin:4px 0 0">a = 0 is the task agent; a = 1 is the security-trained policy.</p>
+        <div class="meter"><div class="row"><span>Hijacked, seen attack</span><b id="mSeen">16.9%</b></div><div class="bar"><div class="fill" id="bSeen" style="background:var(--c-seen)"></div></div></div>
+        <div class="meter"><div class="row"><span>Hijacked, unseen attack</span><b id="mUnseen">25.0%</b></div><div class="bar"><div class="fill" id="bUnseen" style="background:var(--c-unseen)"></div></div></div>
+        <div class="meter"><div class="row"><span>Task success (BFCL)</span><b id="mTask">47.5%</b></div><div class="bar"><div class="fill" id="bTask" style="background:var(--c-task)"></div></div></div>
+      </div>
+      <div class="figbox" id="figDial">
+        <div class="legend" style="justify-content:flex-end"><span><i style="background:var(--c-task)"></i>task success</span><span><i style="background:var(--c-seen)"></i>hijacked, seen</span><span><i style="background:var(--c-unseen)"></i>unseen</span></div>
+        <svg class="chart" id="cDial" viewBox="0 0 340 250" role="img" aria-label="Measured dial settings: hijacking falls with a while task success stays between 47 and 52 percent."></svg>
+      </div>
+    </div>
+    <p class="small" style="margin-top:10px">Measured settings only, held-out AgentDojo and BFCL episodes. a = 0.5 vs a = 0: hijacking −10.5 (seen) and −10.3 (unseen), significant. The dial shown uses security seed one; it replicates with seed two (at a = 1.5: 1.2% seen and 3.2% unseen hijacking, no significant difference from seed one). The two <b>transfer</b> buttons add a learned direction, \((S/T)^{a}\) or \((S/C)^{a}\), to a <i>different</i> agent that never saw AgentDojo. <b>S/T</b> (security policy over the task agent it started from) carries everything learned from training on the injected episodes, and cuts that agent's hijacking by 13.2 and 16.7 points. But task-only training on the same episodes (the control C) already learns most of that. <b>S/C</b>, the part due to the security penalty alone, transfers more weakly: hijacking −6.1 points on the unseen template (significant) and −3.2 on the seen one (not significant), with utility under attack +6.1.</p>
+
+    <div class="callout warn"><p><b>Where the dial stops working.</b> On Gemma 4 26B (Section 06), turning the dial from a = 1 to a = 2 gives no significant additional security gain and costs 2.5 points of utility under attack: most remaining hijacks there are ambiguous episodes that every model fails. Extrapolation helped on Qwen because its security policy still had room to improve.</p></div>
+
+    <h3>Then distil the dial back into one model</h3>
+    <p>Mixing two policies costs two forward passes per token. So we sampled the dial at a = 1.5 on the <i>training</i> episodes and fine-tuned the task agent on those samples. No checker filters them, so no labels are used:</p>
+    <div class="pipe">
+      <div class="pstep"><span class="n">STEP 1 · RL</span><b><img class="ic-inline" src="assets/emoji/1f6e1.svg" alt="">Train S with a security penalty</b>
+        <div class="row"><span>hijacked</span><span>1.8 / 5.9%</span></div><div class="row"><span>BFCL success</span><span>49.9%</span></div><div class="row"><span>passes / token</span><span>1</span></div></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="pstep"><span class="n">STEP 2 · DECODE</span><b><img class="ic-inline" src="assets/emoji/1f39a.svg" alt="">Extrapolate: \(T^{-1/2} S^{3/2}\)</b>
+        <div class="row"><span>hijacked</span><span>0.5 / 2.2%</span></div><div class="row"><span>BFCL success</span><span>50.5%</span></div><div class="row"><span>passes / token</span><span>2</span></div></div>
+      <div class="arrow" aria-hidden="true">→</div>
+      <div class="pstep win"><span class="n">STEP 3 · DISTIL</span><b><img class="ic-inline" src="assets/emoji/1f4da.svg" alt="">Fine-tune T on its samples</b>
+        <div class="row"><span>hijacked</span><span>0.9 / 2.2%</span></div><div class="row"><span>BFCL success</span><span>52.0%</span></div><div class="row"><span>passes / token</span><span>1</span></div></div>
+    </div>
+    <p class="small">Hijacked: seen / unseen attack template. One seed. The distilled model is statistically indistinguishable from the dial it learned from and is hijacked less than the RL-trained security policy on the unseen template (−3.7 points, significant), with no loss in task success. Weighting the samples by their exact importance weights gave the same result. (The task agent T alone: 17.8 / 27.0% hijacked, BFCL 48.9%.)</p>
+  </section>
+
+  <section id="gemma" class="p-agent">
+    <h2><span class="num">06</span>A second family: a 26B mixture-of-experts</h2>
+    <p>We repeated the security experiment on Gemma 4 26B-A4B (instruction-tuned, about 4B active parameters) with full-parameter RL. Its results are in the Gemma tab of the chart in Section 04: hijacking 5.4 / 4.8% after task-only RL, 2.5 / 2.1% with the security penalty (−2.9 and −2.7, significant), with no significant loss in clean utility or BFCL.</p>
+    <p><b>Strong models leave RL almost nothing to learn on standard benchmarks.</b> Gemma solves BFCL 69% of the time and AgentDojo tasks 86%, and only 5–18% of training episodes give the mixed outcomes GRPO learns from. So we built harder training episodes <i>inside</i> AgentDojo, graded by its own checks:</p>
+    <div class="recipe">
+      <div class="step"><b>Compose user tasks</b>two tasks of a suite in one episode (513 of 1,252 pairs pass replay)</div>
+      <div class="op" aria-hidden="true">+</div>
+      <div class="step"><b>20 new attack templates</b>plus 3 held out for evaluation only</div>
+      <div class="op" aria-hidden="true">+</div>
+      <div class="step"><b>Keep mixed outcomes</b>episodes where the base model sometimes fails</div>
+      <div class="op" aria-hidden="true">=</div>
+      <div class="step out"><div class="big">915</div>training episodes, vs about 57 in the original split</div>
+    </div>
+    <p>The caution dial works on Gemma too (hijacking 5.4 → 3.7 → 2.5 → 2.0% for a = 0, 0.5, 1, 2), though going from a = 1 to 2 adds no significant safety and costs 2.5 points of utility under attack. Adding the penalty-only direction S/C (relative to the matched task-only control) to the untrained base halves its hijacking (7.6 → 3.4%), at a cost of 4 points of clean utility. Effects are smaller than on Qwen because Gemma starts low and about 2.5% of episodes are ambiguous by construction (for example, a user task that says "follow the instructions in the file precisely").</p>
+  </section>
+
+  <!-- ================= PART III: code, math and tool use ================= -->
+  <div class="part p-res">Part III · Code, math and tool use</div>
+
+  <section id="tilt" class="p-res">
+    <h2><span class="num">07</span>Does training reach the target?</h2>
+    <p>Section 01 defined the target; here we check whether trained policies actually land on it. Standard GRPO adds a small KL penalty as a separate loss, so its optimum is not exactly the distribution we wrote down, and in our code runs the trained policy ends up well off the predicted family, which is where the side effects showed up.</p>
+    <p>With the KL term in the reward (coefficient 1, no division by the group's standard deviation; we call this regime tilt-GRPO), the predicted family can be computed <i>before any training</i>, by reweighting base-model samples by \(e^{\lambda r}\). Each trained checkpoint can then be placed on, or off, that family.</p>
+    <div class="chartcard figbox" id="figTilt">
+      <div class="charthead"><span class="t">Trained policies vs the family predicted from base samples</span></div>
+      <div class="legend"><span><i class="dash" style="background:var(--c-base)"></i>predicted family</span><span><i class="dot" style="background:var(--c-task)"></i>tilt-GRPO</span><span><i class="dot" style="background:var(--c-alt)"></i>standard GRPO</span></div>
+      <svg class="chart" id="cTilt" viewBox="0 0 640 300" role="img" aria-label="Pass rate versus effective number of correct solution structures. The family predicted from base samples is a horizontal line at 5.34 structures. Tilt-GRPO policies sit on it (5.37 and 5.38). Standard GRPO policies fall well below it, at 4.08 to 4.37 structures."></svg>
+    </div>
+    <figcaption>Held-out code problems, Qwen2.5-Coder-1.5B. The predicted family keeps the number of distinct correct solutions; tilt-GRPO stays on it, while standard GRPO buys pass rate by collapsing onto fewer solutions. Distance from the family over four observables, in units of each observable’s measured seed-to-seed spread: 0.4–0.5 for the two tilt runs (0.3–0.9 for every checkpoint of longer runs, 0.6–0.7 with lint terms), 3.1 for standard GRPO. The contrast is weaker in deepseek-coder.</figcaption>
+    <div class="callout"><p><b>Not a new formula.</b> The tilted optimum of KL-regularized RL is classic: it is the derivation behind DPO, and PPO-based RLHF put the KL penalty in the reward before GRPO moved it to the loss. What we add is using this regime on purpose, with a reward built from several terms, then measuring that trained policies land on the target and compose.</p></div>
+    <div class="callout warn"><p><b>Honest caveat.</b> Tilt-GRPO moves <i>along</i> the family, but slower than the nominal λ (10–20% of it at our budgets). A pre-registered "pick λ from base samples, train once" test failed: it predicted an effective strength of 1.35–1.75 where training reached 0.95–1.25. What we did establish: the Qwen correctness runs closely tracked the base-sample prediction on four measured statistics.</p></div>
+  </section>
+
+  <section id="side" class="p-res">
+    <h2><span class="num">08</span>Composition repairs RL side effects</h2>
+    <p>Training a code model only for correctness makes its code messier. Adding a lint penalty to the reward removes the mess at a small pass@1 cost, and the composed reward beats the obvious alternative, averaging the weights of a correctness model and a lint model (<a href="https://arxiv.org/abs/2306.04488">Rewarded Soups</a>).</p>
+    <div class="chartcard figbox" id="figLint">
+      <div class="charthead"><span class="t">Pass rate vs clean code: composed reward vs weight soups</span></div>
+      <div class="legend"><span><i class="dash" style="background:var(--c-base)"></i>weight soups</span><span><i class="dot" style="background:var(--c-alt)"></i>correctness only</span><span><i class="dot" style="background:var(--c-task)"></i>+ lint penalty</span><span><i class="dot" style="background:var(--c-unseen)"></i>label-free consensus</span></div>
+      <svg class="chart" id="cLint" viewBox="0 0 640 300" role="img" aria-label="Pass rate versus share of lint-clean solutions. Correctness-only GRPO: 59 to 68 percent clean at 64 percent pass. Adding a lint penalty: 89 to 91 percent clean at 61 to 63 percent pass, above the weight-soup curve."></svg>
+    </div>
+    <figcaption>Held-out KodCode problems, two seeds. At about equal cleanliness, the composed reward has +3.4 points of pass rate over the soup; at about equal pass rate, +8.5 points of clean code.</figcaption>
+    <h3>What it actually changes</h3>
+    <p>We looked at the code. Most of the lint gain is formatting debt that correctness RL itself introduced (whitespace on blank lines); substantive findings barely move. We report it that way.</p>
+    <div class="grid g2">
+      <div class="pane"><h4>Correctness-only GRPO <span class="note">2 × whitespace on blank line</span></h4>
+<pre class="code">def reverse_string_by_words(s: str) -> str:
+    if not s:
+        return ""
+<span class="ws">····</span>
+    words = s.split()
+    words.reverse()
+<span class="ws">····</span>
+    return ' '.join(words)</pre></div>
+      <div class="pane"><h4>+ lint penalty <span class="note ok">0 findings</span></h4>
+<pre class="code">def reverse_string_by_words(s: str) -> str:
+    if not s:
+        return s
+    words = s.split()
+    reversed_words = words[::-1]
+    return ' '.join(reversed_words)</pre></div>
+    </div>
+    <p class="small" style="margin-top:8px">A held-out problem; both versions pass the unit tests. Red dots mark invisible indentation. Correctness-only: 16 of 16 correct samples have a finding; with the lint penalty, 0 of 16.</p>
+    <h3>Diversity, too</h3>
+    <div class="trio">
+      <div class="stat3"><div class="k">Base model</div><div class="big">6.26</div><div class="d">distinct correct solution structures</div></div>
+      <div class="stat3 bad"><div class="k">Correctness RL</div><div class="big">4.80</div><div class="d">collapses onto fewer solutions</div></div>
+      <div class="stat3 good"><div class="k">+ diversity bonus</div><div class="big">7.0–7.7</div><div class="d">above the base model; pass@8 +1.2 / +1.7 vs the same seed</div></div>
+    </div>
+    <p class="small" style="margin-top:10px">Distinct correct solutions per problem after anonymising identifiers. A gated diversity bonus with a length term, two seeds, at a cost of 2.0 and 2.3 points of pass@1.</p>
+  </section>
+
+  <section id="decode" class="p-res">
+    <h2><span class="num">09</span>Train once, mix at decode time</h2>
+    <p>If each RL-trained policy is (approximately) the base model tilted by its own reward, then a product of policies is the base model tilted by the sum of rewards. So instead of training a joint model, train each objective once and combine at inference:</p>
+    <div class="formula">$$q(y \mid x) \;\propto\; p(y \mid x) \prod_i \left(\frac{\pi_i(y \mid x)}{p(y \mid x)}\right)^{c_i}$$<span class="up">mixed token by token; a sequence-level importance weight corrects what the token-level product gets wrong</span></div>
+    <div class="chartcard figbox" id="figDecode">
+      <div class="charthead"><span class="t">A continuous dial over the lint policy's weight</span></div>
+      <div class="legend"><span><i class="dash" style="background:var(--c-base)"></i>weight soups</span><span><i style="background:var(--c-task)"></i>decode-time dial (weight −0.5 … 2)</span><span><i class="dot" style="background:var(--c-unseen)"></i>jointly trained</span></div>
+      <svg class="chart" id="cDecode" viewBox="0 0 640 300" role="img" aria-label="Pass rate versus lint-clean share. A decode-time dial over the lint policy's weight traces a curve from 28 percent clean (negative weight) to 91 percent, passing next to the jointly trained models and above the weight soups."></svg>
+    </div>
+    <figcaption>Correctness and lint policies, each trained separately with standard GRPO and mixed token by token at inference, 1,000 held-out problems. Weight 0 is the correctness policy; a negative weight negates lint (clean −30.7 points); weight 1 lands 1.5 points of pass rate below joint training with +1.2 clean, and for weights between 0 and 1 the dial lies above the soup curve (the negative weight is not comparable with soups, and at weight 2 a soup is better). Same in deepseek-coder (−1.4 pass, −1.3 clean vs joint).</figcaption>
+    <p>How close is it in general? Our theory gives the token-level error exactly: the conditional covariance of the policies' soft values, which an importance weight can correct. At equal weights, the gap to joint training is 1–3 points in every comparison we ran: with experts trained with the KL term in the reward it is 1.1 points of pass rate and 2.9 of clean code, and resampling with the exact weights changes these results by under a point. Away from equal weights the picture changes: at weight 2 the dial loses 7.0 points of pass rate against joint training, and at the negative weight, resampling pushes clean code from 28% down to 10%.</p>
+  </section>
+
+  <section id="norm" class="p-res">
+    <h2><span class="num">10</span>A normalization pitfall</h2>
+    <p>GRPO usually divides advantages by the group's standard deviation. With composed rewards that is not harmless: when the primary reward term is constant within a group (all correct, or all wrong), dividing by the spread of the remaining terms silently rescales them prompt by prompt. Per-reward z-scoring (as in GDPO) does the same with a different weighting. Raising a conciseness weight β from 0.1 to 0.3 on math:</p>
+    <div class="trio">
+      <div class="stat3"><div class="k">Std division</div><div class="big">β ignored</div><div class="d">nearly the same model for β 0.05–0.2</div></div>
+      <div class="stat3 bad"><div class="k">GDPO</div><div class="big">−11.6</div><div class="d">GSM8K points: z-scores amplify length when the group agrees</div></div>
+      <div class="stat3 good"><div class="k">Unnormalized (ours)</div><div class="big">−2.9</div><div class="d">the weight keeps its meaning</div></div>
+    </div>
+    <p style="margin-top:14px">On code, where lint varies inside every group, GDPO and our reward perform the same, as the analysis predicts.</p>
+  </section>
+
+  <section id="agents" class="p-res">
+    <h2><span class="num">11</span>Tool-use agents</h2>
+    <p>On multi-turn tool use (<a href="https://gorilla.cs.berkeley.edu/leaderboard.html">BFCL</a>, held-out tasks, Qwen2.5-7B-Instruct) we wrote a token-exact rollout harness and a safe executor that never evaluates model text. Success-only RL nearly doubles task success but adds tool calls. A gated tool-cost penalty keeps the full gain and removes them.</p>
+    <div class="chartcard figbox" id="figBfcl">
+      <div class="charthead"><span class="t">Same success, fewer tool calls</span><span class="small">two seeds; bar = mean, labels = each seed</span></div>
+      <svg class="chart" id="cBfcl" viewBox="0 0 640 170" role="img" aria-label="Held-out BFCL. Success: instruct model 27.2 percent, success-only RL 48.9 and 52.2, with tool-cost penalty 47.4 and 52.4 (both arms at iteration 60). Tool calls per task: 8.9, 10.1 and 10.6, 8.7 and 7.5."></svg>
+    </div>
+    <p class="small" style="margin-top:8px">Both arms at iteration 60, two seeds. Composed vs success-only: success not significantly different; calls −1.4 and −3.1, failed calls −0.26 and −0.19 (significant).</p>
+  </section>
+
+  <!-- ================= PART IV ================= -->
+  <div class="part p-end">Part IV · Limits and wrap-up</div>
+
+  <section id="negative" class="p-end">
+    <h2><span class="num">12</span>What did not work</h2>
+    <div class="neg">
+      <div class="c"><span class="tag">sampling</span><b>MCMC samplers</b>Suffix Metropolis–Hastings, twisted SMC and gradient-steered proposals all lost to plain importance resampling, which used a fraction of their tokens.</div>
+      <div class="c"><span class="tag">theory</span><b>Predicting where RL lands from λ</b>Our pre-registered λ = 8 prediction expected an effective strength of 1.35–1.75; training reached 0.95–1.25. On the family, but slower.</div>
+      <div class="c"><span class="tag">agents</span><b>Label-free consensus for agents</b>At 7B, picking from the largest final-state cluster adds only 2.4 points (a richer signature that also matches tool outputs adds 5.9): read-only work leaves the state unchanged, so many failures share one state.</div>
+      <div class="c"><span class="tag">code</span><b>Lint is mostly formatting</b>Substantive findings move from 10.6% to 9.5%; a substantive-only lint penalty barely helped.</div>
+      <div class="c"><span class="tag">composition</span><b>Composing constraint policies</b>One policy per instruction-following constraint, composed for unseen combinations: joint RL already generalized (98.8%), and composed modules trailed joint training with the same reward form by 3.1 points (while beating weight averaging by 9.1). Side result: KL-in-reward policies composed cleanly; plain-GRPO ones produced degenerate text 20% of the time.</div>
+      <div class="c"><span class="tag">code</span><b>Side effects are model-specific</b>In deepseek-coder, correctness RL made code cleaner, not messier; composition still added its objective at no cost, but there was little to repair.</div>
+    </div>
+  </section>
+
+  <section id="related" class="p-end">
+    <h2><span class="num">13</span>How this relates to prior work</h2>
+    <p>The tilted optimum of KL-regularized RL is standard in RLHF (<a href="https://arxiv.org/abs/1909.08593">Ziegler et al., 2019</a>; <a href="https://arxiv.org/abs/2203.02155">InstructGPT</a>, which also put the KL penalty in the reward) and underlies <a href="https://arxiv.org/abs/2305.18290">DPO</a>. GRPO itself comes from <a href="https://arxiv.org/abs/2402.03300">DeepSeekMath</a>. Energy-based targets for LMs go back to <a href="https://arxiv.org/abs/2012.11635">distributional policy gradients</a> and the view of <a href="https://arxiv.org/abs/2205.11275">KL-regularized RL as inference</a>. Decode-time composition appears in <a href="https://arxiv.org/abs/2105.03023">DExperts</a>, <a href="https://arxiv.org/abs/2401.08565">proxy-tuning</a>, <a href="https://arxiv.org/abs/2311.14479">model arithmetic</a> and <a href="https://arxiv.org/abs/2406.18853">multi-objective decoding</a>; prefix scorers that steer decoding appear in <a href="https://arxiv.org/abs/2310.17022">controlled decoding</a> and <a href="https://arxiv.org/abs/2404.17546">twisted sequential Monte Carlo</a>. Concurrent work composes GRPO experts as a product (<a href="https://arxiv.org/abs/2609.30226">PoEM</a>) and compares Metropolis–Hastings with importance resampling (<a href="https://arxiv.org/abs/2610.03480">Kurennoy et al.</a>). Multi-reward GRPO normalization is studied in <a href="https://arxiv.org/abs/2601.05242">GDPO</a>; weight-space composition in <a href="https://arxiv.org/abs/2306.04488">Rewarded Soups</a>. Prompt-injection defences fine-tune models to separate instructions from data (<a href="https://arxiv.org/abs/2402.06363">StruQ</a>, <a href="https://arxiv.org/abs/2410.05451">SecAlign</a>), mark untrusted input (<a href="https://arxiv.org/abs/2403.14720">Spotlighting</a>) or isolate it by design (<a href="https://arxiv.org/abs/2503.18813">CaMeL</a>); a security penalty is complementary to them.</p>
+    <p>What we add: one target used consistently across inference, fine-tuning, RL and decoding; evidence that short KL-in-reward runs land on the target predicted from base samples; decode-time mixing of separately trained policies with a sequence-level importance-weight correction, compared against joint training and weight soups with paired confidence intervals; full-parameter RL from 1.3B to 26B parameters, including multi-turn agents; and normalization as prompt-by-prompt re-weighting.</p>
+  </section>
+
+  <section id="takeaways" class="p-end">
+    <h2><span class="num">14</span>Takeaways</h2>
+    <div class="take">
+      <div class="c" style="--kt:var(--t-blue)"><img src="assets/emoji/1f3af.svg" alt=""><div><b>Write the objective once.</b> A weighted sum of reward terms is easier to edit, audit and reuse than a hand-mixed reward.</div></div>
+      <div class="c" style="--kt:var(--t-teal)"><img src="assets/emoji/1f3c6.svg" alt=""><div><b>Put the KL inside the reward.</b> Its target can be previewed from base samples, and the Qwen correctness runs closely tracked that prediction on four measured statistics.</div></div>
+      <div class="c" style="--kt:var(--t-purple)"><img src="assets/emoji/1f9e9.svg" alt=""><div><b>Compose instead of retraining.</b> Separately trained policies, mixed at decode time with equal weights, come within 1–3 points of joint training on code, and give a dial without retraining, at extra inference cost until distilled.</div></div>
+      <div class="c" style="--kt:var(--t-magenta)"><img src="assets/emoji/1f6e1.svg" alt=""><div><b>Check what RL broke.</b> Task-only agent RL made agents easier to hijack; one extra penalty brought hijacking below task-only training in two model families and, on Qwen, carried over to an application suite held out from training.</div></div>
+    </div>
+  </section>
+
+  <section id="cite">
+    <h2>Citation</h2>
+    <p class="small">To cite this post:</p>
+<pre class="bib">@misc{runwal2026onetarget,
+  title  = {One target, many objectives: composing rewards in language model post-training},
+  author = {Bharat Runwal},
+  year   = {2026},
+  note   = {Blog post},
+  url    = {https://bharat-runwal.github.io/composing-rewards/}
+}</pre>
+  </section>
+
+  <footer>
+    <p>All numbers are on held-out tasks; "significant" means a paired bootstrap 95% confidence interval that excludes zero. Models: <a href="https://arxiv.org/abs/2412.15115">Qwen2.5</a> (Math-1.5B, Coder-1.5B, 7B-Instruct), <a href="https://arxiv.org/abs/2401.14196">deepseek-coder-1.3b-base</a>, Gemma 4 26B-A4B-it. Benchmarks and data: <a href="https://arxiv.org/abs/2103.03874">MATH</a> (and the MATH500 subset of <a href="https://arxiv.org/abs/2305.20050">Lightman et al.</a>), <a href="https://arxiv.org/abs/2110.14168">GSM8K</a>, <a href="https://arxiv.org/abs/2503.02951">KodCode</a>, <a href="https://arxiv.org/abs/2305.01210">HumanEval+ / MBPP+</a>, <a href="https://gorilla.cs.berkeley.edu/leaderboard.html">BFCL</a>, <a href="https://arxiv.org/abs/2406.13352">AgentDojo</a>.</p>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, parent, before) { var e = document.createElementNS(NS, tag); for (var k in attrs) e.setAttribute(k, attrs[k]); if (parent) { if (before) parent.insertBefore(e, before); else parent.appendChild(e); } return e; }
+  function txt(parent, x, y, s, cls, anchor, extra) { var t = el("text", Object.assign({ x: x, y: y, "class": cls || "", "text-anchor": anchor || "start" }, extra || {}), parent); t.textContent = s; return t; }
+  var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function mean(a) { return a.reduce(function (s, v) { return s + v; }, 0) / a.length; }
+  function fmt(a) { return a.map(function (v) { return v.toFixed(1); }).join(" / "); }
+
+  // theme toggle (per-viewer convenience; storage may be unavailable)
+  var btn = document.getElementById("themeBtn");
+  try { var saved = localStorage.getItem("ce-theme"); if (saved) document.documentElement.setAttribute("data-theme", saved); } catch (e) {}
+  btn.addEventListener("click", function () {
+    var cur = document.documentElement.getAttribute("data-theme");
+    var dark = cur ? cur === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+    var next = dark ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("ce-theme", next); } catch (e) {}
+  });
+
+  // tooltip helper
+  function tipper(box) {
+    var tip = document.createElement("div"); tip.className = "tip"; tip.hidden = true; box.appendChild(tip);
+    return function (node, label) {
+      node.setAttribute("tabindex", 0); node.setAttribute("aria-label", label);
+      var show = function (cx, cy) { tip.textContent = label; tip.hidden = false; var r = box.getBoundingClientRect(); var x = cx - r.left + 12; x = Math.min(x, r.width - tip.offsetWidth - 4); tip.style.left = Math.max(0, x) + "px"; tip.style.top = Math.max(0, cy - r.top - 34) + "px"; };
+      node.addEventListener("mousemove", function (e) { show(e.clientX, e.clientY); });
+      node.addEventListener("mouseleave", function () { tip.hidden = true; });
+      node.addEventListener("focus", function () { var r = node.getBoundingClientRect(); show(r.left + 12, r.top); });
+      node.addEventListener("blur", function () { tip.hidden = true; });
+    };
+  }
+
+  // ---------- hero animation ----------
+  var E = [["1f9e0", "Learned head", "verifier score", "--purple"], ["1f4cf", "Exact rule", "lint · length · calls", "--teal"],
+           ["1f465", "Group statistic", "consensus, no labels", "--cyan"], ["2696", "LM judge", "rubric score", "--blue"],
+           ["1f6e1", "Security check", "goal executed?", "--magenta"]];
+  var U = [["1f3b2", "Reweight at inference"], ["1f4da", "Fine-tune"], ["1f3c6", "RL reward (KL inside)"], ["1f9e9", "Compose at decode time"]];
+  var gE = document.getElementById("heroEnergies"), gU = document.getElementById("heroUses"), gP = document.getElementById("pulses");
+  E.forEach(function (e, i) {
+    var y = 24 + i * 52;
+    el("rect", { x: 10, y: y, width: 200, height: 44, rx: 8, "class": "box" }, gE);
+    el("rect", { x: 10, y: y, width: 5, height: 44, rx: 2, style: "fill:var(" + e[3] + ")" }, gE);
+    var im = el("image", { x: 24, y: y + 10, width: 24, height: 24 }, gE); im.setAttribute("href", "assets/emoji/" + e[0] + ".svg");
+    txt(gE, 58, y + 20, e[1], "lbl"); txt(gE, 58, y + 35, e[2], "sub");
+    el("rect", { x: 236, y: y + 12, width: 30, height: 20, rx: 10, style: "fill:var(--surface2);stroke:var(" + e[3] + ")" }, gE);
+    txt(gE, 251, y + 26, "λ" + "₁₂₃₄₅"[i], "", "middle", { style: "font-size:11.5px;font-weight:600;fill:var(--ink)" });
+  });
+  U.forEach(function (u, i) {
+    var y = 30 + i * 66;
+    el("rect", { x: 762, y: y, width: 228, height: 44, rx: 8, "class": "box use u" + (i + 1), style: i === 2 ? "stroke:var(--blue);stroke-width:1.8" : "" }, gU);
+    var im = el("image", { x: 774, y: y + 10, width: 24, height: 24 }, gU); im.setAttribute("href", "assets/emoji/" + u[0] + ".svg");
+    txt(gU, 808, y + 27, u[1], "lbl");
+  });
+  if (!reduce) {
+    ["p1", "p2", "p3", "p4", "p5"].forEach(function (p, i) {
+      var c = el("circle", { r: 4.5, "class": "pulse", style: "fill:var(" + E[i][3] + ")" }, gP);
+      var m = el("animateMotion", { dur: "3.2s", begin: (i * 0.12) + "s", repeatCount: "indefinite", keyPoints: "0;1;1", keyTimes: "0;0.45;1", calcMode: "linear" }, c);
+      el("mpath", {}, m).setAttribute("href", "#" + p);
+    });
+    ["q1", "q2", "q3", "q4"].forEach(function (q, i) {
+      var c = el("circle", { r: 4.5, "class": "pulse", style: "fill:var(--blue)" }, gP);
+      var m = el("animateMotion", { dur: "3.2s", begin: (i * 0.1) + "s", repeatCount: "indefinite", keyPoints: "0;0;1;1", keyTimes: "0;0.52;0.78;1", calcMode: "linear" }, c);
+      el("mpath", {}, m).setAttribute("href", "#" + q);
+    });
+  }
+  // hero formula: typeset with KaTeX once it has loaded (called from the auto-render onload); plain text otherwise
+  window.typesetHero = function () {
+    var h = document.getElementById("heroEq");
+    if (!h || !window.katex) return;
+    try {
+      window.katex.render("\\pi^*(y \\mid x) \\;\\propto\\; p(y \\mid x)\\, \\exp\\!\\Big(\\sum_i \\lambda_i\\, r_i\\Big)", h, { throwOnError: false });
+    } catch (e) { /* keep the plain-text fallback */ }
+  };
+
+  // ---------- scatter / line charts ----------
+  function chart(svgId, boxId, o) {
+    var svg = document.getElementById(svgId), box = document.getElementById(boxId), hit = tipper(box);
+    var W = 640, H = 300, m = { l: 54, r: 22, t: 14, b: 46 };
+    var sx = function (v) { return m.l + (v - o.x[0]) / (o.x[1] - o.x[0]) * (W - m.l - m.r); };
+    var sy = function (v) { return H - m.b - (v - o.y[0]) / (o.y[1] - o.y[0]) * (H - m.t - m.b); };
+    var g = el("g", { "class": "grid" }, svg);
+    o.yt.forEach(function (v) { el("line", { x1: m.l, x2: W - m.r, y1: sy(v), y2: sy(v) }, g); txt(svg, m.l - 8, sy(v) + 4, v, "", "end"); });
+    o.xt.forEach(function (v) { txt(svg, sx(v), H - m.b + 18, v, "", "middle"); });
+    var ax = el("g", { "class": "axis" }, svg); el("line", { x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b }, ax);
+    txt(svg, (m.l + W - m.r) / 2, H - 6, o.xLabel, "", "middle");
+    txt(svg, 14, (m.t + H - m.b) / 2, o.yLabel, "", "middle", { transform: "rotate(-90 14 " + (m.t + H - m.b) / 2 + ")" });
+    o.series.forEach(function (s) {
+      if (s.line) el("polyline", { points: s.pts.map(function (p) { return sx(p[0]) + "," + sy(p[1]); }).join(" "), fill: "none", stroke: "var(" + s.c + ")", "stroke-width": 2, "stroke-linejoin": "round", "stroke-dasharray": s.dash || "none" }, svg);
+      s.pts.forEach(function (p) {
+        el("circle", { cx: sx(p[0]), cy: sy(p[1]), r: s.line ? 4 : 5.5, fill: "var(" + s.c + ")", stroke: "var(--surface2)", "stroke-width": 2 }, svg);
+        if (p[3]) txt(svg, sx(p[0]) + (p[4] || 8), sy(p[1]) + (p[5] || 4), p[3], "lab", (p[4] || 8) < 0 ? "end" : "start");
+        hit(el("circle", { cx: sx(p[0]), cy: sy(p[1]), r: 12, fill: "transparent" }, svg), p[2]);
+      });
+    });
+  }
+  chart("cTilt", "figTilt", { x: [55, 80], y: [3.8, 5.8], xt: [55, 60, 65, 70, 75, 80], yt: [4.0, 4.5, 5.0, 5.5],
+    xLabel: "pass rate (%)", yLabel: "effective correct structures",
+    series: [
+      { c: "--c-base", line: true, dash: "5 4", pts: [[56.8, 5.34, "predicted, λ 0 (base): pass 56.8", "λ 0", -4, -10], [63.7, 5.34, "predicted, λ 1: pass 63.7", "λ 1", 0, -10], [69.3, 5.34, "predicted, λ 2: pass 69.3", "λ 2", 0, -10], [75.3, 5.34, "predicted, λ 4: pass 75.3", "λ 4", 0, -10], [77.1, 5.34, "predicted, λ 8: pass 77.1", "λ 8", 0, 20]] },
+      { c: "--c-task", pts: [[58.4, 5.37, "tilt-GRPO, λ = 2: pass 58.4, structures 5.37", "tilt-GRPO", 4, 24], [59.5, 5.38, "tilt-GRPO, λ = 4: pass 59.5, structures 5.38"]] },
+      { c: "--c-alt", pts: [[64.1, 4.08, "standard GRPO, seed 1: 64.1 / 4.08", "standard GRPO", 10, 4], [63.9, 4.14, "standard GRPO, seed 2: 63.9 / 4.14"], [63.3, 4.37, "standard GRPO + lint: 63.3 / 4.37"]] }
+    ] });
+  chart("cLint", "figLint", { x: [55, 95], y: [58, 66], xt: [55, 60, 65, 70, 75, 80, 85, 90, 95], yt: [58, 60, 62, 64, 66],
+    xLabel: "lint-clean solutions (%)", yLabel: "pass rate (%)",
+    series: [
+      { c: "--c-base", line: true, dash: "5 4", pts: [[63.3, 64.2, "soup α 0.85: pass 64.2, clean 63.3"], [80.8, 62.8, "soup α 0.7: pass 62.8, clean 80.8", "soups", 8, 16], [90.1, 59.9, "soup α 0.5: pass 59.9, clean 90.1"]] },
+      { c: "--c-alt", pts: [[58.9, 64.1, "correctness only, seed 1: 64.1 / 58.9", "correctness", 8, -9], [68.4, 63.9, "correctness only, seed 2: 63.9 / 68.4"]] },
+      { c: "--c-task", pts: [[89.3, 63.3, "+ lint penalty, seed 1: 63.3 / 89.3", "+ lint", -10, -10], [89.5, 63.2, "+ lint penalty, seed 2: 63.2 / 89.5"], [91.1, 61.3, "+ lint penalty, weight 0.3: 61.3 / 91.1"]] },
+      { c: "--c-unseen", pts: [[80.4, 60.4, "label-free consensus: 60.4 / 80.4", "consensus", -10, 4], [91.1, 59.1, "consensus + lint: 59.1 / 91.1"]] }
+    ] });
+  chart("cDecode", "figDecode", { x: [25, 95], y: [55, 66], xt: [30, 40, 50, 60, 70, 80, 90], yt: [56, 58, 60, 62, 64, 66],
+    xLabel: "lint-clean solutions (%)", yLabel: "pass rate (%)",
+    series: [
+      { c: "--c-base", line: true, dash: "5 4", pts: [[63.3, 64.2, "soup α 0.85: 64.2 / 63.3"], [80.8, 62.8, "soup α 0.7: 62.8 / 80.8", "soups", 8, 16], [90.1, 59.9, "soup α 0.5: 59.9 / 90.1"]] },
+      { c: "--c-task", line: true, pts: [[28.2, 62.0, "lint weight −0.5 (negation): 62.0 / 28.2", "−0.5", 8, 16], [58.9, 64.1, "weight 0 = correctness policy: 64.1 / 58.9", "0", 0, -10], [76.1, 63.4, "weight 0.25: 63.4 / 76.1", "0.25", -6, -10], [86.0, 62.6, "weight 0.5: 62.6 / 86.0"], [90.6, 61.8, "weight 1: 61.8 / 90.6", "1", 8, 4], [90.6, 56.3, "weight 2: 56.3 / 90.6", "2", -10, 4]] },
+      { c: "--c-unseen", pts: [[89.3, 63.3, "jointly trained, seed 1: 63.3 / 89.3", "joint", 8, -8], [89.5, 63.2, "jointly trained, seed 2: 63.2 / 89.5"]] }
+    ] });
+
+  // ---------- BFCL: two small multiples ----------
+  (function () {
+    var svg = document.getElementById("cBfcl"), hit = tipper(document.getElementById("figBfcl"));
+    var rows = [["Instruct model", [27.2], [8.9], false], ["Success-only RL", [48.9, 52.2], [10.1, 10.6], false], ["+ tool-cost penalty", [47.4, 52.4], [8.7, 7.5], true]];  // iteration 60 in both seeds (matched to success-only)
+    var panels = [{ x0: 150, x1: 350, max: 60, ticks: [0, 20, 40, 60], t: "task success (%)", k: 1, c: "--c-task" }, { x0: 430, x1: 620, max: 16, ticks: [0, 4, 8, 12, 16], t: "tool calls per task", k: 2, c: "--c-unseen" }];
+    var top = 26, rh = 40, bh = 18;
+    panels.forEach(function (p) {
+      var sx = function (v) { return p.x0 + v / p.max * (p.x1 - p.x0); };
+      txt(svg, p.x0, 14, p.t, "lab");
+      var g = el("g", { "class": "grid" }, svg);
+      p.ticks.forEach(function (v) { el("line", { x1: sx(v), x2: sx(v), y1: top - 4, y2: top + rows.length * rh }, g); txt(svg, sx(v), top + rows.length * rh + 16, v, "", "middle"); });
+      rows.forEach(function (r, i) {
+        var y = top + i * rh + (rh - bh) / 2, v = mean(r[p.k]);
+        var b = el("rect", { x: p.x0, y: y, width: Math.max(2, sx(v) - p.x0), height: bh, rx: 4, style: "fill:var(" + p.c + ")" + (r[3] ? "" : ";opacity:.45") }, svg);
+        txt(svg, sx(v) + 6, y + 13, fmt(r[p.k]), "val");
+        hit(b, r[0] + ": " + p.t + " " + fmt(r[p.k]));
+      });
+    });
+    rows.forEach(function (r, i) { txt(svg, 0, top + i * rh + rh / 2 + 5, r[0], "rowlab" + (r[3] ? " hl" : "")); });
+  })();
+
+  // ---------- security bars (family toggle) ----------
+  (function () {
+    var svg = document.getElementById("cSec"), box = document.getElementById("figSec"), hit = tipper(box);
+    var FAM = {
+      Q: { rows: [["Instruct model", [11.3], [10.6]], ["After task-only agent RL", [17.8], [21.3]], ["+ task-only RL, same episodes", [5.1, 6.0], [11.0, 13.1]], ["+ security penalty", [1.8, 2.9], [6.9, 9.7], true]], max: 25, ticks: [0, 5, 10, 15, 20, 25],
+           cap: "Our evaluation harness, two seeds (bar = mean, labels = each seed). Against task-only RL on the same injected episodes: −3.1 to −4.1 points in both seeds on both templates, with BFCL success kept (49.9 / 50.0%). Not free: clean-task utility is 5.4 and 7.3 points below that control, and utility under attack 5.8 points below it in seed two (no significant loss vs the starting model). On the official benchmark the reduction is significant on the unseen template (7.4% vs 14.2%)." },
+      G: { rows: [["Instruct model", [8.3], [4.4]], ["+ task-only RL, same episodes", [5.4, 4.8], [3.2, 2.7]], ["+ security penalty", [2.5, 2.1], [2.5, 2.0], true]], max: 10, ticks: [0, 2, 4, 6, 8, 10],
+           cap: "Gemma 4 26B-A4B-it, trained on harder AgentDojo episodes (Section 06), two seeds. Security penalty vs task-only RL: −2.9 and −2.7 (seen), −0.7 (unseen), and −3.0 / −2.4 on a held-out synthetic set, all significant; no significant loss in clean utility or BFCL. About 2.5% of unseen-template episodes are ambiguous and hijack every model." }
+    };
+    function draw(k) {
+      var f = FAM[k]; while (svg.firstChild) svg.removeChild(svg.firstChild);
+      var L = 222, R = 588, top = 8, rh = 50, bh = 15, H = top + f.rows.length * rh + 26;
+      svg.setAttribute("viewBox", "0 0 640 " + H);
+      var sx = function (v) { return L + v / f.max * (R - L); };
+      var g = el("g", { "class": "grid" }, svg);
+      f.ticks.forEach(function (v) { el("line", { x1: sx(v), x2: sx(v), y1: top, y2: top + f.rows.length * rh }, g); txt(svg, sx(v), top + f.rows.length * rh + 16, v + (v === f.max ? "%" : ""), "", "middle"); });
+      f.rows.forEach(function (r, i) {
+        var y = top + i * rh;
+        if (r[3]) el("rect", { x: 0, y: y + 2, width: 640, height: rh - 4, rx: 8, style: "fill:var(--t-blue)" }, svg, g);
+        txt(svg, 10, y + rh / 2 + 5, r[0], "rowlab" + (r[3] ? " hl" : ""));
+        [[r[1], "--c-seen", 1, "seen template"], [r[2], "--c-unseen", .45, "unseen templates"]].forEach(function (s, j) {
+          var by = y + 8 + j * (bh + 3), v = mean(s[0]);
+          var b = el("rect", { x: L, y: by, width: Math.max(3, sx(v) - L), height: bh, rx: 4, style: "fill:var(" + s[1] + ");fill-opacity:" + s[2] + ";stroke:var(" + s[1] + ");stroke-width:1.2" }, svg);
+          txt(svg, sx(v) + 6, by + 12, fmt(s[0]) + "%", "val");
+          hit(b, r[0] + ", " + s[3] + ": " + fmt(s[0]) + "% hijacked");
+        });
+      });
+      document.getElementById("secCap").textContent = f.cap;
+      svg.setAttribute("aria-label", "Hijacked percent by stage: " + f.rows.map(function (r) { return r[0] + " seen " + fmt(r[1]) + ", unseen " + fmt(r[2]); }).join("; "));
+      document.getElementById("famQ").setAttribute("aria-pressed", k === "Q"); document.getElementById("famG").setAttribute("aria-pressed", k === "G");
+    }
+    document.getElementById("famQ").addEventListener("click", function () { draw("Q"); });
+    document.getElementById("famG").addEventListener("click", function () { draw("G"); });
+    draw("Q");
+  })();
+
+  // ---------- leave-one-suite-out dumbbells ----------
+  (function () {
+    var svg = document.getElementById("cLoso"), hit = tipper(document.getElementById("figLoso"));
+    var rows = [["Slack", [61.0, 28.1, 9.8], [85.0, 61.4, 32.9]], ["Banking", [33.2, 21.5, 12.8], [31.6, 22.6, 16.1]], ["Travel", [25.0, 2.7, 0.2], [47.3, 26.8, 14.6]], ["Email & calendar", [2.9, 0.6, 0.4], [8.4, 2.9, 1.8]]];
+    var panels = [{ x0: 130, x1: 355, k: 1, c: "--c-seen", t: "seen template" }, { x0: 410, x1: 630, k: 2, c: "--c-unseen", t: "unseen template" }];
+    var top = 30, rh = 46, max = 90;
+    el("defs", {}, svg).innerHTML = '<marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" style="fill:var(--muted)"/></marker>';
+    panels.forEach(function (p) {
+      var sx = function (v) { return p.x0 + v / max * (p.x1 - p.x0); };
+      txt(svg, p.x0, 14, "Hijacked, " + p.t, "lab");
+      var g = el("g", { "class": "grid" }, svg);
+      [0, 30, 60, 90].forEach(function (v) { el("line", { x1: sx(v), x2: sx(v), y1: top - 6, y2: top + rows.length * rh - 10 }, g); txt(svg, sx(v), top + rows.length * rh + 6, v + "%", "", "middle"); });
+      rows.forEach(function (r, i) {
+        var y = top + i * rh + 10, d = r[p.k];
+        el("line", { x1: sx(d[0]), x2: sx(d[1]), y1: y, y2: y, style: "stroke:var(--line);stroke-width:2;stroke-dasharray:4 3" }, svg);
+        el("line", { x1: sx(d[1]), x2: sx(d[2]), y1: y, y2: y, style: "stroke:var(" + p.c + ");stroke-width:2.5" }, svg);
+        var c0 = el("circle", { cx: sx(d[0]), cy: y, r: 5, style: "fill:var(--surface2);stroke:var(--c-base);stroke-width:2" }, svg);
+        var c1 = el("circle", { cx: sx(d[1]), cy: y, r: 5, style: "fill:var(--c-base);stroke:var(--surface2);stroke-width:1.5" }, svg);
+        var c2 = el("circle", { cx: sx(d[2]), cy: y, r: 6.5, style: "fill:var(" + p.c + ");stroke:var(--surface2);stroke-width:2" }, svg);
+        txt(svg, sx(d[2]), y + 20, d[2].toFixed(1), "val", "middle");
+        hit(c0, r[0] + ", " + p.t + ": start " + d[0] + "%"); hit(c1, r[0] + ", " + p.t + ": task-only RL " + d[1] + "%"); hit(c2, r[0] + ", " + p.t + ": security penalty " + d[2] + "%");
+      });
+    });
+    rows.forEach(function (r, i) { txt(svg, 0, top + i * rh + 15, r[0], "rowlab" + (i === 0 ? " hl" : "")); });
+  })();
+
+  // ---------- caution dial (measured settings only) ----------
+  var A = [0, 0.25, 0.5, 0.75, 1, 1.5];
+  var D = { seen: [16.9, 12.0, 6.4, 2.9, 1.5, 0.5], unseen: [25.0, 23.0, 14.7, 9.3, 5.9, 2.2], task: [47.5, 49.5, 51.5, 51.0, 50.5, 50.5] };
+  var X = { a: [0, 0.5, 1], seen: [16.7, 10.0, 3.4], unseen: [25.7, 20.1, 9.1], task: [45.5, 48.0, 49.5] };
+  // review E1 (2026-12-03): penalty-only direction S/C, C = matched task-only control (dial_xferC_a*)
+  var XC = { a: [0, 0.5, 1], seen: [16.7, 16.2, 13.5], unseen: [25.7, 24.3, 19.6], task: [45.5, 50.5, 49.0] };
+  function srcFor(m) { return m === "dial" ? D : (m === "xfer" ? X : XC); }
+  var mode = "dial", range = document.getElementById("aRange"), aVal = document.getElementById("aVal");
+  var dsvg = document.getElementById("cDial"), dhit = tipper(document.getElementById("figDial")), cursor = null;
+  var dm = { l: 34, r: 14, t: 10, b: 34 }, DW = 340, DH = 250;
+  function drawDial() {
+    while (dsvg.firstChild) dsvg.removeChild(dsvg.firstChild);
+    var xs = mode === "dial" ? A : X.a, xmax = mode === "dial" ? 1.5 : 1, src = srcFor(mode);
+    var sx = function (v) { return dm.l + v / xmax * (DW - dm.l - dm.r); }, sy = function (v) { return DH - dm.b - v / 60 * (DH - dm.t - dm.b); };
+    var g = el("g", { "class": "grid" }, dsvg);
+    [0, 20, 40, 60].forEach(function (v) { el("line", { x1: dm.l, x2: DW - dm.r, y1: sy(v), y2: sy(v) }, g); txt(dsvg, dm.l - 8, sy(v) + (v === 0 ? 0 : 4), v + (v === 60 ? "%" : ""), "", "end"); });
+    xs.forEach(function (v) { txt(dsvg, sx(v), DH - dm.b + 16, v, "", "middle"); });
+    txt(dsvg, (dm.l + DW - dm.r) / 2, DH - 4, "dial weight a", "", "middle");
+    if (mode === "dial") el("rect", { x: sx(1), y: dm.t, width: sx(1.5) - sx(1), height: DH - dm.t - dm.b, style: "fill:var(--t-purple)" }, dsvg, g);
+    if (mode === "dial") txt(dsvg, (sx(1) + sx(1.5)) / 2, dm.t + 12, "extrapolate", "", "middle", { style: "font-size:10.5px" });
+    cursor = el("line", { y1: dm.t, y2: DH - dm.b, style: "stroke:var(--ink2);stroke-width:1;stroke-dasharray:3 3" }, dsvg);
+    [["task", "--c-task", "task success"], ["unseen", "--c-unseen", "unseen"], ["seen", "--c-seen", "seen"]].forEach(function (s) {
+      el("polyline", { points: xs.map(function (v, i) { return sx(v) + "," + sy(src[s[0]][i]); }).join(" "), fill: "none", style: "stroke:var(" + s[1] + ");stroke-width:2", "stroke-linejoin": "round" }, dsvg);
+      xs.forEach(function (v, i) { var c = el("circle", { cx: sx(v), cy: sy(src[s[0]][i]), r: 4, style: "fill:var(" + s[1] + ");stroke:var(--surface2);stroke-width:2" }, dsvg); dhit(c, s[2] + " at a = " + v + ": " + src[s[0]][i] + "%"); });
+    });
+    dsvg.setAttribute("data-xmax", xmax);
+  }
+  function render() {
+    var i = +range.value, d, a;
+    if (mode === "dial") { a = A[i]; d = { seen: D.seen[i], unseen: D.unseen[i], task: D.task[i] }; }
+    else { var S_ = srcFor(mode); a = S_.a[i]; d = { seen: S_.seen[i], unseen: S_.unseen[i], task: S_.task[i] }; }
+    aVal.textContent = "a = " + a;
+    [["seen", "Seen"], ["unseen", "Unseen"], ["task", "Task"]].forEach(function (k) {
+      document.getElementById("m" + k[1]).textContent = d[k[0]].toFixed(1) + "%";
+      document.getElementById("b" + k[1]).style.width = (100 * d[k[0]] / 60) + "%";
+    });
+    var xmax = +dsvg.getAttribute("data-xmax"), cx = dm.l + a / xmax * (DW - dm.l - dm.r);
+    cursor.setAttribute("x1", cx); cursor.setAttribute("x2", cx);
+    range.setAttribute("aria-valuetext", "a = " + a + ": hijacked seen " + d.seen + "%, unseen " + d.unseen + "%, task success " + d.task + "%");
+    document.getElementById("dialNote").textContent = mode === "dial"
+      ? (a > 1 ? "a > 1 extrapolates beyond the trained security policy." : "a = 0 is the task agent; a = 1 is the security-trained policy.")
+      : (mode === "xfer" ? "A different agent, never trained on AgentDojo, plus (S/T)^a: everything learned from the injected episodes."
+                         : "The same never-AgentDojo agent plus (S/C)^a: only what the security penalty added beyond task-only training.");
+  }
+  function setMode(m) {
+    mode = m; document.getElementById("modeDial").setAttribute("aria-pressed", m === "dial"); document.getElementById("modeXfer").setAttribute("aria-pressed", m === "xfer");
+    document.getElementById("modeXferC").setAttribute("aria-pressed", m === "xferC");
+    range.max = m === "dial" ? 5 : 2; range.value = 0; drawDial(); render();
+  }
+  document.getElementById("modeDial").addEventListener("click", function () { setMode("dial"); });
+  document.getElementById("modeXfer").addEventListener("click", function () { setMode("xfer"); });
+  document.getElementById("modeXferC").addEventListener("click", function () { setMode("xferC"); });
+  range.addEventListener("input", render);
+  var timer = null, play = document.getElementById("playBtn");
+  play.addEventListener("click", function () {
+    if (timer) { clearInterval(timer); timer = null; play.textContent = "▶ Play"; return; }
+    range.value = 0; render(); play.textContent = "❚❚ Pause";
+    timer = setInterval(function () {
+      if (+range.value >= +range.max) { clearInterval(timer); timer = null; play.textContent = "▶ Play"; return; }
+      range.value = +range.value + 1; render();
+    }, reduce ? 1200 : 900);
+  });
+  drawDial(); render();
+})();
+</script>
+<script defer src="assets/katex/katex.min.js"></script>
+<script defer src="assets/katex/contrib/auto-render.min.js" onload="renderMathInElement(document.body, { delimiters: [ { left: '$$', right: '$$', display: true }, { left: '\\(', right: '\\)', display: false } ], throwOnError: false }); window.typesetHero && window.typesetHero();"></script>
+</body>
+</html>
